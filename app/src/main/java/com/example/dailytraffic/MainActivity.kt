@@ -14,17 +14,24 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.View
 import android.view.WindowInsets
+import android.widget.Toast
 import com.example.dailytraffic.data.AndroidNetworkStatsDataSource
 import com.example.dailytraffic.data.DailyTrafficRepository
 import com.example.dailytraffic.data.PackageResolver
 import com.example.dailytraffic.databinding.ActivityMainBinding
 import com.example.dailytraffic.domain.DailyTraffic
+import com.example.dailytraffic.domain.DailyUsagePoint
 import com.example.dailytraffic.domain.ErrorKind
 import com.example.dailytraffic.domain.LoadState
 import com.example.dailytraffic.domain.NetworkFilter
+import com.example.dailytraffic.domain.RangeTraffic
+import com.example.dailytraffic.domain.TrafficBytes
+import com.example.dailytraffic.domain.TrafficContent
 import com.example.dailytraffic.domain.WeeklyUsage
 import com.example.dailytraffic.permissions.UsageAccessChecker
 import com.example.dailytraffic.time.DayRangeProvider
+import com.example.dailytraffic.time.SelectionCodec
+import com.example.dailytraffic.time.SelectionState
 import com.example.dailytraffic.ui.TrafficListAdapter
 import com.example.dailytraffic.ui.TrafficListItem
 import com.example.dailytraffic.ui.TrafficListState
@@ -48,8 +55,11 @@ class MainActivity : Activity() {
 
     private var selectedDayStart = 0L
     private var followToday = true
+    private var rangeStartDayStart: Long? = null
+    private var rangeEndDayStart: Long? = null
     private var networkFilter = NetworkFilter.ALL
     private var currentTraffic: DailyTraffic? = null
+    private var currentRange: RangeTraffic? = null
     private var otherExpanded = false
     private var expandedUid: Int? = null
     private var trendState: TrendState = TrendState.None
@@ -59,6 +69,9 @@ class MainActivity : Activity() {
     private var destroyed = false
     private var loadTask: Future<*>? = null
     private var trendTask: Future<*>? = null
+
+    private val isRangeMode: Boolean
+        get() = rangeStartDayStart != null && rangeEndDayStart != null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -72,17 +85,14 @@ class MainActivity : Activity() {
             PackageResolver(this),
             dayRangeProvider
         )
-        adapter = TrafficListAdapter()
+        adapter = TrafficListAdapter(
+            onOpenPackage = ::openApplicationDetails,
+            onBlockedIconClick = ::showBlockedIconMessage,
+            onItemClick = ::handleListItemClick
+        )
         executor = Executors.newSingleThreadExecutor()
 
-        val today = dayRangeProvider.startOfDay(dayRangeProvider.now())
-        selectedDayStart = savedInstanceState?.getLong(KEY_SELECTED_DAY, today) ?: today
-        followToday = savedInstanceState?.getBoolean(KEY_FOLLOW_TODAY, true) ?: true
-        networkFilter = savedInstanceState?.getString(KEY_NETWORK_FILTER)
-            ?.let { saved -> NetworkFilter.entries.firstOrNull { it.name == saved } }
-            ?: NetworkFilter.ALL
-        if (followToday) selectedDayStart = today
-
+        restoreState(savedInstanceState)
         binding.appList.adapter = adapter
         installListeners()
         updateDateUi()
@@ -92,31 +102,44 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (destroyed) return
+        val previousDay = selectedDayStart
         if (followToday) {
             selectedDayStart = dayRangeProvider.startOfDay(dayRangeProvider.now())
         }
+        if (selectedDayStart != previousDay) resetExpansion(true)
         updateDateUi()
 
         if (!accessChecker.hasUsageAccess()) {
             invalidateLoad()
             showPermission(getString(R.string.permission_explanation))
         } else if (!isLoading) {
-            loadSelectedDay()
+            loadCurrent(preserveExpansion = true)
         }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putLong(KEY_SELECTED_DAY, selectedDayStart)
-        outState.putBoolean(KEY_FOLLOW_TODAY, followToday)
+        outState.putString(
+            KEY_SELECTION,
+            SelectionCodec.encode(
+                SelectionState(
+                    selectedDayStartMillis = selectedDayStart,
+                    followToday = followToday,
+                    rangeStartDayStartMillis = rangeStartDayStart,
+                    rangeEndDayStartMillis = rangeEndDayStart
+                )
+            )
+        )
         outState.putString(KEY_NETWORK_FILTER, networkFilter.name)
+        outState.putBoolean(KEY_OTHER_EXPANDED, otherExpanded)
+        expandedUid?.let { outState.putInt(KEY_EXPANDED_UID, it) }
+        outState.putParcelableArrayList(KEY_TREND_CACHE, savedTrendCache())
         super.onSaveInstanceState(outState)
     }
 
     override fun onDestroy() {
         destroyed = true
         invalidateLoad()
-        resetExpansion(false)
+        clearExpandedTrend()
         executor.shutdownNow()
         mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
@@ -127,7 +150,7 @@ class MainActivity : Activity() {
             selectedDayStart = dayRangeProvider.addDays(selectedDayStart, -1)
             followToday = false
             updateDateUi()
-            loadSelectedDay()
+            loadCurrent(preserveExpansion = false)
         }
         binding.nextDay.setOnClickListener {
             val today = dayRangeProvider.startOfDay(dayRangeProvider.now())
@@ -135,40 +158,39 @@ class MainActivity : Activity() {
             selectedDayStart = dayRangeProvider.addDays(selectedDayStart, 1)
             followToday = selectedDayStart == today
             updateDateUi()
-            loadSelectedDay()
+            loadCurrent(preserveExpansion = false)
         }
-        binding.date.setOnClickListener {
-            showDatePicker()
-        }
+        binding.date.setOnClickListener { showDateModeDialog() }
         binding.refresh.setOnClickListener {
-            if (!isLoading) loadSelectedDay()
+            if (!isLoading) loadCurrent(preserveExpansion = false)
         }
-        binding.permissionAction.setOnClickListener {
-            openUsageAccessSettings()
-        }
-        binding.filterIcon.setOnClickListener {
-            showNetworkFilterDialog()
-        }
-        binding.helpIcon.setOnClickListener {
-            showHelpDialog()
-        }
-        binding.appList.setOnItemClickListener { _, _, position, _ ->
-            handleListItemClick(adapter.getItem(position))
-        }
+        binding.permissionAction.setOnClickListener { openUsageAccessSettings() }
+        binding.filterIcon.setOnClickListener { showNetworkFilterDialog() }
+        binding.helpIcon.setOnClickListener { showHelpDialog() }
     }
 
     private fun handleListItemClick(item: TrafficListItem) {
         when (item) {
             is TrafficListItem.AppRow -> {
-                if (item.row.canShowTrend) toggleTrend(item.row.uid)
+                if (!isRangeMode && item.row.canShowTrend) toggleTrend(item.row.uid)
             }
 
-            is TrafficListItem.SharedGroupRow -> toggleTrend(item.group.uid)
+            is TrafficListItem.SharedGroupRow -> {
+                if (isRangeMode) {
+                    expandedUid = if (expandedUid == item.group.uid) null else item.group.uid
+                    renderList()
+                } else {
+                    toggleTrend(item.group.uid)
+                }
+            }
+
             is TrafficListItem.OtherRow -> {
                 otherExpanded = !otherExpanded
                 if (!otherExpanded) clearExpandedTrend()
                 renderList()
             }
+
+            is TrafficListItem.RangeDaysRow -> Unit
         }
     }
 
@@ -180,7 +202,7 @@ class MainActivity : Activity() {
         }
 
         expandedUid = uid
-        val key = TrendKey(uid, selectedDayStart, networkFilter)
+        val key = currentTrendKey(uid)
         val cached = trendCache[key]
         if (cached != null) {
             trendState = TrendState.Success(cached)
@@ -192,6 +214,24 @@ class MainActivity : Activity() {
         renderList()
         loadTrend(uid, key)
     }
+
+    private fun ensureExpandedTrend() {
+        val uid = expandedUid
+        if (isRangeMode || uid == null) {
+            trendState = TrendState.None
+            return
+        }
+        val key = currentTrendKey(uid)
+        val cached = trendCache[key]
+        if (cached != null) {
+            trendState = TrendState.Success(cached)
+        } else {
+            trendState = TrendState.Loading
+            loadTrend(uid, key)
+        }
+    }
+
+    private fun currentTrendKey(uid: Int) = TrendKey(uid, selectedDayStart, networkFilter)
 
     private fun loadTrend(uid: Int, key: TrendKey) {
         val currentRequest = ++trendRequestId
@@ -240,7 +280,25 @@ class MainActivity : Activity() {
         if (clearCache) trendCache.clear()
     }
 
-    private fun showDatePicker() {
+    private fun showDateModeDialog() {
+        val labels = arrayOf(
+            getString(R.string.date_mode_day),
+            getString(R.string.date_mode_range, DayRangeProvider.MAX_RANGE_DAYS)
+        )
+        AlertDialog.Builder(this)
+            .setTitle(R.string.date_mode_title)
+            .setItems(labels) { _, which ->
+                if (which == 0) {
+                    showSingleDatePicker()
+                } else {
+                    showRangeStartPicker()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun showSingleDatePicker() {
         val calendar = dayRangeProvider.calendarFor(selectedDayStart)
         val dialog = DatePickerDialog(
             this,
@@ -249,8 +307,10 @@ class MainActivity : Activity() {
                     dayRangeProvider.millisForDate(year, month, dayOfMonth)
                 )
                 followToday = dayRangeProvider.isToday(selectedDayStart)
+                rangeStartDayStart = null
+                rangeEndDayStart = null
                 updateDateUi()
-                loadSelectedDay()
+                loadCurrent(preserveExpansion = false)
             },
             calendar.get(Calendar.YEAR),
             calendar.get(Calendar.MONTH),
@@ -258,6 +318,60 @@ class MainActivity : Activity() {
         )
         dialog.datePicker.maxDate = dayRangeProvider.now()
         dialog.show()
+    }
+
+    private fun showRangeStartPicker() {
+        val initial = rangeStartDayStart ?: selectedDayStart
+        val calendar = dayRangeProvider.calendarFor(initial)
+        DatePickerDialog(
+            this,
+            { _, year, month, dayOfMonth ->
+                val start = dayRangeProvider.startOfDay(
+                    dayRangeProvider.millisForDate(year, month, dayOfMonth)
+                )
+                showRangeEndPicker(start)
+            },
+            calendar.get(Calendar.YEAR),
+            calendar.get(Calendar.MONTH),
+            calendar.get(Calendar.DAY_OF_MONTH)
+        ).apply {
+            setTitle(R.string.range_start_title)
+            datePicker.maxDate = dayRangeProvider.now()
+        }.show()
+    }
+
+    private fun showRangeEndPicker(start: Long) {
+        val initial = rangeEndDayStart?.coerceAtLeast(start) ?: start
+        val calendar = dayRangeProvider.calendarFor(initial)
+        DatePickerDialog(
+            this,
+            { _, year, month, dayOfMonth ->
+                val end = dayRangeProvider.startOfDay(
+                    dayRangeProvider.millisForDate(year, month, dayOfMonth)
+                )
+                val days = dayRangeProvider.daysInRange(start, end)
+                if (days == null) {
+                    Toast.makeText(
+                        this,
+                        getString(R.string.range_invalid, DayRangeProvider.MAX_RANGE_DAYS),
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    rangeStartDayStart = start
+                    rangeEndDayStart = end
+                    followToday = false
+                    updateDateUi()
+                    loadCurrent(preserveExpansion = false)
+                }
+            },
+            calendar.get(Calendar.YEAR),
+            calendar.get(Calendar.MONTH),
+            calendar.get(Calendar.DAY_OF_MONTH)
+        ).apply {
+            setTitle(R.string.range_end_title)
+            datePicker.minDate = start
+            datePicker.maxDate = dayRangeProvider.now()
+        }.show()
     }
 
     private fun showNetworkFilterDialog() {
@@ -275,9 +389,7 @@ class MainActivity : Activity() {
                     networkFilter = chosen
                     resetExpansion(true)
                     updateFilterUi()
-                    if (currentTraffic != null) {
-                        renderList()
-                    }
+                    renderList()
                 }
             }
             .setNegativeButton(R.string.cancel, null)
@@ -293,7 +405,19 @@ class MainActivity : Activity() {
     }
 
     private fun updateDateUi() {
+        if (rangeStartDayStart != null && rangeEndDayStart != null) {
+            binding.date.text = dayRangeProvider.formatRange(
+                rangeStartDayStart!!,
+                rangeEndDayStart!!
+            )
+            binding.previousDay.visibility = View.INVISIBLE
+            binding.nextDay.visibility = View.INVISIBLE
+            return
+        }
+
         binding.date.text = dayRangeProvider.formatDay(selectedDayStart)
+        binding.previousDay.visibility = View.VISIBLE
+        binding.nextDay.visibility = View.VISIBLE
         val isToday = dayRangeProvider.isToday(selectedDayStart)
         binding.nextDay.isEnabled = !isToday
         binding.nextDay.alpha = if (isToday) 0.35f else 1f
@@ -305,23 +429,73 @@ class MainActivity : Activity() {
             NetworkFilter.MOBILE -> getString(R.string.filter_mobile)
             NetworkFilter.WIFI -> getString(R.string.filter_wifi)
         }
-        binding.deviceTotalLabel.text = getString(R.string.device_total_filtered, label)
+        binding.deviceTotalLabel.text = getString(
+            if (isRangeMode) R.string.range_device_total_filtered
+            else R.string.device_total_filtered,
+            label
+        )
         val tint = if (networkFilter == NetworkFilter.ALL) {
             getColor(R.color.secondary_text)
         } else {
             getColor(R.color.accent)
         }
         binding.filterIcon.imageTintList = ColorStateList.valueOf(tint)
-        currentTraffic?.let {
-            binding.total.text = TrafficFormatter.format(it.deviceBytes(networkFilter).total)
-        }
+        updateTotal()
     }
 
-    private fun loadSelectedDay() {
+    private fun updateTotal() {
+        val total = currentTraffic?.deviceBytes(networkFilter)?.total
+            ?: currentRange?.deviceBytes(networkFilter)?.total
+        binding.total.text = total?.let(TrafficFormatter::format)
+            ?: getString(R.string.value_placeholder)
+    }
+
+    private fun loadCurrent(preserveExpansion: Boolean) {
         if (destroyed) return
         if (!accessChecker.hasUsageAccess()) {
             invalidateLoad()
             showPermission(getString(R.string.permission_explanation))
+            return
+        }
+
+        if (!preserveExpansion) resetExpansion(true)
+        currentTraffic = null
+        currentRange = null
+        val currentRequest = ++requestId
+        loadTask?.cancel(true)
+        isLoading = true
+        showLoading()
+
+        if (isRangeMode) {
+            val start = requireNotNull(rangeStartDayStart)
+            val end = requireNotNull(rangeEndDayStart)
+            loadTask = executor.submit {
+                val result = repository.loadRange(start, end) { loadedDays, totalDays ->
+                    mainHandler.post {
+                        if (!destroyed && currentRequest == requestId) {
+                            binding.stateText.text = getString(
+                                R.string.range_progress,
+                                loadedDays,
+                                totalDays
+                            )
+                        }
+                    }
+                }
+                mainHandler.post {
+                    if (destroyed || currentRequest != requestId) return@post
+                    loadTask = null
+                    isLoading = false
+                    when (result) {
+                        LoadState.Loading -> showLoading()
+                        LoadState.PermissionDenied -> {
+                            showPermission(getString(R.string.permission_lost))
+                        }
+
+                        is LoadState.Failure -> showFailure(result.kind)
+                        is LoadState.Success -> showRange(result.value)
+                    }
+                }
+            }
             return
         }
 
@@ -331,13 +505,6 @@ class MainActivity : Activity() {
             showFailure(ErrorKind.INVALID_RANGE)
             return
         }
-
-        resetExpansion(true)
-        currentTraffic = null
-        val currentRequest = ++requestId
-        loadTask?.cancel(true)
-        isLoading = true
-        showLoading()
         loadTask = executor.submit {
             val result = repository.load(range)
             mainHandler.post {
@@ -360,34 +527,46 @@ class MainActivity : Activity() {
 
     private fun showTraffic(traffic: DailyTraffic) {
         finishLoading()
+        currentRange = null
         currentTraffic = traffic
+        binding.permissionAction.visibility = View.GONE
+        updateFilterUi()
+        ensureExpandedTrend()
+        renderList()
+    }
+
+    private fun showRange(traffic: RangeTraffic) {
+        finishLoading()
+        currentTraffic = null
+        currentRange = traffic
         binding.permissionAction.visibility = View.GONE
         updateFilterUi()
         renderList()
     }
 
     private fun renderList() {
-        val traffic = currentTraffic ?: return
+        val content: TrafficContent = currentTraffic ?: currentRange ?: return
         val listWasVisible = binding.appList.visibility == View.VISIBLE
         val firstVisible = binding.appList.firstVisiblePosition
         val firstOffset = binding.appList.getChildAt(0)?.top ?: 0
         adapter.submit(
             TrafficListState(
-                traffic = traffic,
+                content = content,
                 filter = networkFilter,
                 otherExpanded = otherExpanded,
                 expandedUid = expandedUid,
-                trend = trendState
+                trend = trendState,
+                range = currentRange
             )
         )
-        binding.total.text = TrafficFormatter.format(traffic.deviceBytes(networkFilter).total)
+        updateTotal()
         if (adapter.count == 0) {
             binding.appList.visibility = View.GONE
             binding.progress.visibility = View.GONE
-            binding.stateText.text = if (networkFilter == NetworkFilter.ALL) {
-                getString(R.string.no_data)
-            } else {
-                getString(R.string.no_data_network)
+            binding.stateText.text = when {
+                isRangeMode -> getString(R.string.no_range_data)
+                networkFilter == NetworkFilter.ALL -> getString(R.string.no_data)
+                else -> getString(R.string.no_data_network)
             }
             binding.permissionAction.visibility = View.GONE
             binding.statePanel.visibility = View.VISIBLE
@@ -419,6 +598,7 @@ class MainActivity : Activity() {
     private fun showPermission(message: String) {
         finishLoading()
         currentTraffic = null
+        currentRange = null
         resetExpansion(true)
         binding.total.text = getString(R.string.value_placeholder)
         binding.appList.visibility = View.GONE
@@ -436,6 +616,7 @@ class MainActivity : Activity() {
         }
         finishLoading()
         currentTraffic = null
+        currentRange = null
         resetExpansion(true)
         binding.total.text = getString(R.string.value_placeholder)
         binding.appList.visibility = View.GONE
@@ -464,27 +645,120 @@ class MainActivity : Activity() {
         isLoading = false
     }
 
-    private fun openUsageAccessSettings() {
-        val primary = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
-        try {
-            startActivity(primary)
-            return
-        } catch (_: ActivityNotFoundException) {
-            // Fall through to application details.
-        } catch (_: RuntimeException) {
-            // Fall through to application details.
+    private fun openApplicationDetails(packageName: String) {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:$packageName")
+        )
+        if (!startActivitySafely(intent)) {
+            Toast.makeText(this, R.string.open_app_settings_failed, Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun showBlockedIconMessage() {
+        Toast.makeText(this, R.string.app_details_unavailable, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun openUsageAccessSettings() {
+        if (startActivitySafely(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))) return
 
         val fallback = Intent(
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.parse("package:$packageName")
         )
+        if (!startActivitySafely(fallback)) {
+            showPermission(getString(R.string.open_settings_failed))
+        }
+    }
+
+    private fun startActivitySafely(intent: Intent): Boolean =
         try {
-            startActivity(fallback)
+            startActivity(intent)
+            true
         } catch (_: ActivityNotFoundException) {
-            showPermission(getString(R.string.open_settings_failed))
+            false
         } catch (_: RuntimeException) {
-            showPermission(getString(R.string.open_settings_failed))
+            false
+        }
+
+    private fun restoreState(saved: Bundle?) {
+        val today = dayRangeProvider.startOfDay(dayRangeProvider.now())
+        val selection = SelectionCodec.decode(saved?.getString(KEY_SELECTION))
+        selectedDayStart = selection?.selectedDayStartMillis ?: today
+        followToday = selection?.followToday ?: true
+        rangeStartDayStart = selection?.rangeStartDayStartMillis
+        rangeEndDayStart = selection?.rangeEndDayStartMillis
+        if (rangeStartDayStart == null ||
+            rangeEndDayStart == null ||
+            dayRangeProvider.daysInRange(rangeStartDayStart!!, rangeEndDayStart!!) == null
+        ) {
+            rangeStartDayStart = null
+            rangeEndDayStart = null
+        }
+        if (followToday) selectedDayStart = today
+
+        networkFilter = saved?.getString(KEY_NETWORK_FILTER)
+            ?.let { name -> NetworkFilter.entries.firstOrNull { it.name == name } }
+            ?: NetworkFilter.ALL
+        otherExpanded = saved?.getBoolean(KEY_OTHER_EXPANDED, false) ?: false
+        if (saved?.containsKey(KEY_EXPANDED_UID) == true) {
+            expandedUid = saved.getInt(KEY_EXPANDED_UID)
+        }
+        restoreTrendCache(saved)
+        val uid = expandedUid
+        if (!isRangeMode && uid != null) {
+            trendCache[currentTrendKey(uid)]?.let {
+                trendState = TrendState.Success(it)
+            }
+        }
+    }
+
+    private fun savedTrendCache(): ArrayList<Bundle> =
+        ArrayList<Bundle>(trendCache.size).apply {
+            for ((key, usage) in trendCache) {
+                val dayStarts = LongArray(usage.points.size)
+                val byteTotals = LongArray(usage.points.size)
+                for ((index, point) in usage.points.withIndex()) {
+                    dayStarts[index] = point.dayStartMillis
+                    byteTotals[index] = point.bytes?.total ?: NO_VALUE
+                }
+                add(
+                    Bundle().apply {
+                        putInt(KEY_UID, key.uid)
+                        putLong(KEY_END_DAY, key.endDayStart)
+                        putString(KEY_TREND_FILTER, key.filter.name)
+                        putLongArray(KEY_DAY_STARTS, dayStarts)
+                        putLongArray(KEY_BYTE_TOTALS, byteTotals)
+                    }
+                )
+            }
+        }
+
+    @Suppress("DEPRECATION")
+    private fun restoreTrendCache(saved: Bundle?) {
+        val entries = saved?.getParcelableArrayList<Bundle>(KEY_TREND_CACHE).orEmpty()
+        for (entry in entries) {
+            val filter = entry.getString(KEY_TREND_FILTER)
+                ?.let { name -> NetworkFilter.entries.firstOrNull { it.name == name } }
+                ?: continue
+            val dayStarts = entry.getLongArray(KEY_DAY_STARTS) ?: continue
+            val byteTotals = entry.getLongArray(KEY_BYTE_TOTALS) ?: continue
+            if (dayStarts.size != byteTotals.size) continue
+            val uid = entry.getInt(KEY_UID)
+            val endDay = entry.getLong(KEY_END_DAY)
+            val points = dayStarts.indices.map { index ->
+                val bytes = byteTotals[index]
+                DailyUsagePoint(
+                    dayStartMillis = dayStarts[index],
+                    bytes = if (bytes == NO_VALUE) null else TrafficBytes(bytes, 0L)
+                )
+            }
+            trendCache[TrendKey(uid, endDay, filter)] = WeeklyUsage(
+                uid = uid,
+                endDayStartMillis = endDay,
+                filter = filter,
+                points = points
+            )
         }
     }
 
@@ -517,8 +791,16 @@ class MainActivity : Activity() {
     )
 
     private companion object {
-        const val KEY_SELECTED_DAY = "selected_day"
-        const val KEY_FOLLOW_TODAY = "follow_today"
+        const val KEY_SELECTION = "selection"
         const val KEY_NETWORK_FILTER = "network_filter"
+        const val KEY_OTHER_EXPANDED = "other_expanded"
+        const val KEY_EXPANDED_UID = "expanded_uid"
+        const val KEY_TREND_CACHE = "trend_cache"
+        const val KEY_UID = "uid"
+        const val KEY_END_DAY = "end_day"
+        const val KEY_TREND_FILTER = "trend_filter"
+        const val KEY_DAY_STARTS = "day_starts"
+        const val KEY_BYTE_TOTALS = "byte_totals"
+        const val NO_VALUE = Long.MIN_VALUE
     }
 }

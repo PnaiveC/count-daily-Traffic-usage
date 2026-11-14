@@ -1,8 +1,10 @@
 package com.example.dailytraffic.ui
 
-import com.example.dailytraffic.domain.DailyTraffic
 import com.example.dailytraffic.domain.NetworkFilter
+import com.example.dailytraffic.domain.RangeDayUsage
+import com.example.dailytraffic.domain.RangeTraffic
 import com.example.dailytraffic.domain.SharedUidGroup
+import com.example.dailytraffic.domain.TrafficContent
 import com.example.dailytraffic.domain.TrafficRow
 import com.example.dailytraffic.domain.WeeklyUsage
 
@@ -14,11 +16,12 @@ sealed interface TrendState {
 }
 
 data class TrafficListState(
-    val traffic: DailyTraffic,
+    val content: TrafficContent,
     val filter: NetworkFilter,
     val otherExpanded: Boolean,
     val expandedUid: Int?,
-    val trend: TrendState
+    val trend: TrendState,
+    val range: RangeTraffic? = null
 )
 
 sealed interface TrafficListItem {
@@ -30,4 +33,9 @@ sealed interface TrafficListItem {
     ) : TrafficListItem
 
     data class SharedGroupRow(val group: SharedUidGroup) : TrafficListItem
+
+    data class RangeDaysRow(
+        val days: List<RangeDayUsage>,
+        val complete: Boolean
+    ) : TrafficListItem
 }

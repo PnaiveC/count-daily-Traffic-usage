@@ -11,21 +11,27 @@ data class ResolvedUid(
     val label: String,
     val packageNames: List<String>,
     val icon: Drawable?,
-    val isSharedUid: Boolean
+    val isSharedUid: Boolean,
+    val openPackage: String? = null
 )
 
-class PackageResolver(context: Context) {
+interface UidPackageResolver {
+    fun resolve(uid: Int): ResolvedUid
+}
+
+class PackageResolver(context: Context) : UidPackageResolver {
     private val appContext = context.applicationContext
     private val packageManager: PackageManager = appContext.packageManager
     private val defaultIcon: Drawable = packageManager.defaultActivityIcon
 
-    fun resolve(uid: Int): ResolvedUid {
+    override fun resolve(uid: Int): ResolvedUid {
         if (uid == NetworkStats.Bucket.UID_ALL) {
             return ResolvedUid(
                 appContext.getString(R.string.uid_all),
                 emptyList(),
                 defaultIcon,
-                false
+                false,
+                null
             )
         }
         if (uid == NetworkStats.Bucket.UID_TETHERING) {
@@ -33,7 +39,8 @@ class PackageResolver(context: Context) {
                 appContext.getString(R.string.uid_tethering),
                 emptyList(),
                 defaultIcon,
-                false
+                false,
+                null
             )
         }
         if (uid == NetworkStats.Bucket.UID_REMOVED) {
@@ -41,7 +48,8 @@ class PackageResolver(context: Context) {
                 appContext.getString(R.string.uid_removed),
                 emptyList(),
                 defaultIcon,
-                false
+                false,
+                null
             )
         }
         if (uid < 0) {
@@ -49,7 +57,8 @@ class PackageResolver(context: Context) {
                 appContext.getString(R.string.uid_system_entry, uid),
                 emptyList(),
                 defaultIcon,
-                false
+                false,
+                null
             )
         }
 
@@ -68,7 +77,7 @@ class PackageResolver(context: Context) {
             } else {
                 appContext.getString(R.string.uid_unknown, uid)
             }
-            return ResolvedUid(label, emptyList(), defaultIcon, false)
+            return ResolvedUid(label, emptyList(), defaultIcon, false, null)
         }
 
         if (packageNames.size > 1) {
@@ -76,11 +85,13 @@ class PackageResolver(context: Context) {
                 appContext.getString(R.string.shared_uid_title, packageNames.size),
                 packageNames,
                 defaultIcon,
-                true
+                true,
+                null
             )
         }
 
         val packageName = packageNames.first()
+        val openPackage = packageName.takeIf { uid >= Process.FIRST_APPLICATION_UID }
         return try {
             val info = packageManager.getApplicationInfo(packageName, 0)
             val label = info.loadLabel(packageManager).toString()
@@ -91,11 +102,11 @@ class PackageResolver(context: Context) {
             } catch (_: RuntimeException) {
                 defaultIcon
             }
-            ResolvedUid(label, packageNames, icon, false)
+            ResolvedUid(label, packageNames, icon, false, openPackage)
         } catch (_: PackageManager.NameNotFoundException) {
-            ResolvedUid(packageName, packageNames, defaultIcon, false)
+            ResolvedUid(packageName, packageNames, defaultIcon, false, openPackage)
         } catch (_: RuntimeException) {
-            ResolvedUid(packageName, packageNames, defaultIcon, false)
+            ResolvedUid(packageName, packageNames, defaultIcon, false, openPackage)
         }
     }
 }

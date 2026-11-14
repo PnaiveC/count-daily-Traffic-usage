@@ -8,6 +8,16 @@ enum class NetworkFilter {
     WIFI
 }
 
+fun trafficBytesFor(
+    mobileBytes: TrafficBytes,
+    wifiBytes: TrafficBytes,
+    filter: NetworkFilter
+): TrafficBytes = when (filter) {
+    NetworkFilter.ALL -> mobileBytes + wifiBytes
+    NetworkFilter.MOBILE -> mobileBytes
+    NetworkFilter.WIFI -> wifiBytes
+}
+
 data class TrafficBytes(
     val rx: Long,
     val tx: Long
@@ -28,13 +38,11 @@ data class TrafficRow(
     val packageNames: List<String>,
     val mobileBytes: TrafficBytes,
     val wifiBytes: TrafficBytes,
-    val icon: Drawable?
+    val icon: Drawable?,
+    val openPackage: String? = null
 ) {
-    fun bytesFor(filter: NetworkFilter): TrafficBytes = when (filter) {
-        NetworkFilter.ALL -> mobileBytes + wifiBytes
-        NetworkFilter.MOBILE -> mobileBytes
-        NetworkFilter.WIFI -> wifiBytes
-    }
+    fun bytesFor(filter: NetworkFilter): TrafficBytes =
+        trafficBytesFor(mobileBytes, wifiBytes, filter)
 
     val canShowTrend: Boolean get() = uid >= 0
 }
@@ -45,22 +53,24 @@ data class SharedUidGroup(
     val mobileBytes: TrafficBytes,
     val wifiBytes: TrafficBytes
 ) {
-    fun bytesFor(filter: NetworkFilter): TrafficBytes = when (filter) {
-        NetworkFilter.ALL -> mobileBytes + wifiBytes
-        NetworkFilter.MOBILE -> mobileBytes
-        NetworkFilter.WIFI -> wifiBytes
-    }
+    fun bytesFor(filter: NetworkFilter): TrafficBytes =
+        trafficBytesFor(mobileBytes, wifiBytes, filter)
 }
 
 data class UidUsage(
-    val mobile: TrafficBytes,
-    val wifi: TrafficBytes
+    val mobileBytes: TrafficBytes,
+    val wifiBytes: TrafficBytes
 ) {
-    fun bytesFor(filter: NetworkFilter): TrafficBytes = when (filter) {
-        NetworkFilter.ALL -> mobile + wifi
-        NetworkFilter.MOBILE -> mobile
-        NetworkFilter.WIFI -> wifi
-    }
+    fun bytesFor(filter: NetworkFilter): TrafficBytes =
+        trafficBytesFor(mobileBytes, wifiBytes, filter)
+
+    operator fun plus(other: UidUsage): UidUsage =
+        UidUsage(mobileBytes + other.mobileBytes, wifiBytes + other.wifiBytes)
+}
+
+interface TrafficContent {
+    val appRows: List<TrafficRow>
+    val sharedGroups: List<SharedUidGroup>
 }
 
 data class DailyTraffic(
@@ -68,14 +78,11 @@ data class DailyTraffic(
     val dayEndMillis: Long,
     val deviceMobile: TrafficBytes,
     val deviceWifi: TrafficBytes,
-    val appRows: List<TrafficRow>,
-    val sharedGroups: List<SharedUidGroup>
-) {
-    fun deviceBytes(filter: NetworkFilter): TrafficBytes = when (filter) {
-        NetworkFilter.ALL -> deviceMobile + deviceWifi
-        NetworkFilter.MOBILE -> deviceMobile
-        NetworkFilter.WIFI -> deviceWifi
-    }
+    override val appRows: List<TrafficRow>,
+    override val sharedGroups: List<SharedUidGroup>
+) : TrafficContent {
+    fun deviceBytes(filter: NetworkFilter): TrafficBytes =
+        trafficBytesFor(deviceMobile, deviceWifi, filter)
 }
 
 data class DailyUsagePoint(
@@ -89,6 +96,38 @@ data class WeeklyUsage(
     val filter: NetworkFilter,
     val points: List<DailyUsagePoint>
 )
+
+data class RangeDayUsage(
+    val dayStartMillis: Long,
+    val mobileBytes: TrafficBytes?,
+    val wifiBytes: TrafficBytes?
+) {
+    fun bytesFor(filter: NetworkFilter): TrafficBytes? =
+        if (mobileBytes == null || wifiBytes == null) {
+            null
+        } else {
+            trafficBytesFor(mobileBytes, wifiBytes, filter)
+        }
+}
+
+data class RangeTraffic(
+    val startDayStartMillis: Long,
+    val endDayStartMillis: Long,
+    val deviceMobile: TrafficBytes?,
+    val deviceWifi: TrafficBytes?,
+    val days: List<RangeDayUsage>,
+    override val appRows: List<TrafficRow>,
+    override val sharedGroups: List<SharedUidGroup>
+) : TrafficContent {
+    val complete: Boolean get() = days.all { it.mobileBytes != null && it.wifiBytes != null }
+
+    fun deviceBytes(filter: NetworkFilter): TrafficBytes? =
+        if (deviceMobile == null || deviceWifi == null) {
+            null
+        } else {
+            trafficBytesFor(deviceMobile, deviceWifi, filter)
+        }
+}
 
 sealed interface LoadState<out T> {
     data object Loading : LoadState<Nothing>

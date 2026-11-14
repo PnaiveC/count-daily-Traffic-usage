@@ -2,7 +2,6 @@ package com.example.dailytraffic.ui
 
 import android.content.Context
 import android.graphics.Typeface
-import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -14,6 +13,7 @@ import android.widget.TextView
 import com.example.dailytraffic.R
 import com.example.dailytraffic.databinding.ItemAppTrafficBinding
 import com.example.dailytraffic.domain.NetworkFilter
+import com.example.dailytraffic.domain.RangeDayUsage
 import com.example.dailytraffic.domain.TrafficAggregator
 import com.example.dailytraffic.domain.WeeklyUsage
 import com.example.dailytraffic.util.TrafficFormatter
@@ -21,7 +21,11 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-class TrafficListAdapter : BaseAdapter() {
+class TrafficListAdapter(
+    private val onOpenPackage: (String) -> Unit,
+    private val onBlockedIconClick: () -> Unit,
+    private val onItemClick: (TrafficListItem) -> Unit
+) : BaseAdapter() {
     private var state: TrafficListState? = null
     private var items: List<TrafficListItem> = emptyList()
     private val dayFormat = SimpleDateFormat("MM-dd", Locale.getDefault())
@@ -48,6 +52,7 @@ class TrafficListAdapter : BaseAdapter() {
         is TrafficListItem.AppRow -> item.row.uid.toLong()
         is TrafficListItem.SharedGroupRow -> item.group.uid.toLong()
         is TrafficListItem.OtherRow -> Long.MIN_VALUE
+        is TrafficListItem.RangeDaysRow -> Long.MIN_VALUE + 1
     }
 
     override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
@@ -76,7 +81,15 @@ class TrafficListAdapter : BaseAdapter() {
         val context = binding.root.context
         binding.details.removeAllViews()
         binding.details.visibility = View.GONE
+        binding.root.isClickable = true
+        binding.root.isFocusable = false
+        binding.root.setOnClickListener { onItemClick(item) }
+        binding.icon.visibility = View.VISIBLE
         binding.icon.setImageDrawable(context.getDrawable(android.R.drawable.sym_def_app_icon))
+        binding.icon.contentDescription = context.getString(R.string.app_icon_description)
+        binding.icon.isClickable = true
+        binding.icon.isFocusable = true
+        binding.icon.setOnClickListener { onBlockedIconClick() }
         binding.subtitle.visibility = View.GONE
         binding.expandIndicator.visibility = View.GONE
 
@@ -90,12 +103,17 @@ class TrafficListAdapter : BaseAdapter() {
                 binding.bytes.text = TrafficFormatter.format(
                     row.bytesFor(current.filter).total
                 )
+                binding.icon.setOnClickListener {
+                    row.openPackage?.let(onOpenPackage) ?: onBlockedIconClick()
+                }
                 if (row.canShowTrend) {
                     val expanded = current.expandedUid == row.uid
-                    binding.expandIndicator.visibility = View.VISIBLE
-                    binding.expandIndicator.text = expandSymbol(expanded)
-                    if (expanded) {
-                        showTrendPanel(binding, current, row.uid, null)
+                    if (current.range == null) {
+                        binding.expandIndicator.visibility = View.VISIBLE
+                        binding.expandIndicator.text = expandSymbol(expanded)
+                    }
+                    if (expanded && current.range == null) {
+                        showTrendPanel(binding, current, row.uid)
                     }
                 }
             }
@@ -127,46 +145,58 @@ class TrafficListAdapter : BaseAdapter() {
                     group.bytesFor(current.filter).total
                 )
                 val expanded = current.expandedUid == group.uid
-                binding.expandIndicator.visibility = View.VISIBLE
-                binding.expandIndicator.text = expandSymbol(expanded)
+                if (packageCount > 1 || current.range == null) {
+                    binding.expandIndicator.visibility = View.VISIBLE
+                    binding.expandIndicator.text = expandSymbol(expanded)
+                }
                 if (expanded) {
-                    showTrendPanel(binding, current, group.uid, group.packageNames)
+                    showExpandedDetails(binding, current, group.uid, group.packageNames)
                 }
             }
+
+            is TrafficListItem.RangeDaysRow -> {
+                binding.icon.visibility = View.INVISIBLE
+                binding.label.text = context.getString(R.string.range_daily_title)
+                binding.subtitle.visibility = View.VISIBLE
+                binding.subtitle.text = if (item.complete) {
+                    context.getString(R.string.range_complete_summary, item.days.size)
+                } else {
+                    context.getString(R.string.range_partial_summary)
+                }
+                binding.bytes.text = ""
+                showRangeDays(binding, current.filter, item.days)
+            }
+        }
+    }
+
+    private fun showExpandedDetails(
+        binding: ItemAppTrafficBinding,
+        state: TrafficListState,
+        uid: Int,
+        sharedPackageNames: List<String>?
+    ) {
+        if (!sharedPackageNames.isNullOrEmpty()) {
+            showPackageLinks(binding.details, binding.root.context, sharedPackageNames)
+        }
+        if (state.range == null) {
+            showTrendPanel(binding, state, uid)
+        } else {
+            binding.details.visibility = View.VISIBLE
         }
     }
 
     private fun showTrendPanel(
         binding: ItemAppTrafficBinding,
         state: TrafficListState,
-        uid: Int,
-        sharedPackageNames: List<String>?
+        uid: Int
     ) {
         binding.details.visibility = View.VISIBLE
         val context = binding.root.context
-
-        if (!sharedPackageNames.isNullOrEmpty()) {
-            binding.details.addView(
-                textView(
-                    context,
-                    context.getString(
-                        R.string.shared_packages,
-                        sharedPackageNames.joinToString("\n") { "• $it" }
-                    ),
-                    null,
-                    13f,
-                    R.color.secondary_text
-                ).apply {
-                    setPadding(0, 0, 0, dp(context, 8))
-                }
-            )
-        }
 
         binding.details.addView(
             textView(
                 context,
                 context.getString(R.string.recent_seven_days),
-                null,
                 13f,
                 R.color.secondary_text
             ).apply {
@@ -189,9 +219,66 @@ class TrafficListAdapter : BaseAdapter() {
         }
     }
 
+    private fun showPackageLinks(container: LinearLayout, context: Context, packageNames: List<String>) {
+        container.visibility = View.VISIBLE
+        container.addView(
+            textView(
+                context,
+                context.getString(R.string.shared_packages),
+                13f,
+                R.color.secondary_text
+            ).apply {
+                setTypeface(typeface, Typeface.BOLD)
+                setPadding(0, 0, 0, dp(context, 4))
+            }
+        )
+        for (packageName in packageNames) {
+            container.addView(
+                textView(
+                    context,
+                    "• $packageName",
+                    13f,
+                    R.color.accent
+                ).apply {
+                    minHeight = dp(context, 36)
+                    gravity = Gravity.CENTER_VERTICAL
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { onOpenPackage(packageName) }
+                }
+            )
+        }
+    }
+
     private fun addWeeklyRows(container: LinearLayout, context: Context, usage: WeeklyUsage) {
-        val maxBytes = usage.points.mapNotNull { it.bytes?.total }.maxOrNull() ?: 0L
-        for (point in usage.points) {
+        addUsageRows(
+            container,
+            context,
+            usage.points.map { it.dayStartMillis to it.bytes?.total }
+        )
+    }
+
+    private fun showRangeDays(
+        binding: ItemAppTrafficBinding,
+        filter: NetworkFilter,
+        days: List<RangeDayUsage>
+    ) {
+        binding.details.visibility = View.VISIBLE
+        val context = binding.root.context
+        addUsageRows(
+            binding.details,
+            context,
+            days.map { it.dayStartMillis to it.bytesFor(filter)?.total }
+        )
+    }
+
+    private fun addUsageRows(
+        container: LinearLayout,
+        context: Context,
+        points: List<Pair<Long, Long?>>
+    ) {
+        val maxBytes = points.mapNotNull { it.second }.maxOrNull() ?: 0L
+        for ((dayStartMillis, totalBytes) in points) {
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -199,7 +286,7 @@ class TrafficListAdapter : BaseAdapter() {
 
             row.addView(
                 TextView(context).apply {
-                    text = dayFormat.format(Date(point.dayStartMillis))
+                    text = dayFormat.format(Date(dayStartMillis))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                     setTextColor(context.getColor(R.color.secondary_text))
                     layoutParams = LinearLayout.LayoutParams(
@@ -209,11 +296,10 @@ class TrafficListAdapter : BaseAdapter() {
                 }
             )
 
-            val bytes = point.bytes
-            val fraction = if (bytes == null || maxBytes <= 0L) {
+            val fraction = if (totalBytes == null || maxBytes <= 0L) {
                 0f
             } else {
-                bytes.total.toDouble().div(maxBytes.toDouble()).toFloat()
+                totalBytes.toDouble().div(maxBytes.toDouble()).toFloat()
             }
             row.addView(
                 UsageBarView(context).apply {
@@ -227,7 +313,7 @@ class TrafficListAdapter : BaseAdapter() {
 
             row.addView(
                 TextView(context).apply {
-                    text = bytes?.let { TrafficFormatter.format(it.total) }
+                    text = totalBytes?.let(TrafficFormatter::format)
                         ?: context.getString(R.string.unavailable_value)
                     gravity = Gravity.END
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -254,24 +340,19 @@ class TrafficListAdapter : BaseAdapter() {
     private fun addMessage(container: LinearLayout, message: String) {
         val context = container.context
         container.addView(
-            textView(context, message, null, 13f, R.color.secondary_text)
+            textView(context, message, 13f, R.color.secondary_text)
         )
     }
 
     private fun textView(
         context: Context,
         textValue: String,
-        ellipsizeAt: TextUtils.TruncateAt?,
         textSizeSp: Float,
         colorRes: Int
     ) = TextView(context).apply {
         text = textValue
         setTextSize(TypedValue.COMPLEX_UNIT_SP, textSizeSp)
         setTextColor(context.getColor(colorRes))
-        ellipsizeAt?.let {
-            maxLines = 1
-            ellipsize = it
-        }
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -279,9 +360,12 @@ class TrafficListAdapter : BaseAdapter() {
     }
 
     private fun buildItems(state: TrafficListState): List<TrafficListItem> {
-        val apps = TrafficAggregator.sortRows(state.traffic.appRows, state.filter)
-        val groups = TrafficAggregator.sortSharedGroups(state.traffic.sharedGroups, state.filter)
-        val result = ArrayList<TrafficListItem>(apps.size + groups.size + 1)
+        val apps = TrafficAggregator.sortRows(state.content.appRows, state.filter)
+        val groups = TrafficAggregator.sortSharedGroups(state.content.sharedGroups, state.filter)
+        val result = ArrayList<TrafficListItem>(apps.size + groups.size + 2)
+        state.range?.let {
+            result += TrafficListItem.RangeDaysRow(it.days, it.complete)
+        }
         apps.mapTo(result) { TrafficListItem.AppRow(it) }
 
         if (groups.isNotEmpty()) {

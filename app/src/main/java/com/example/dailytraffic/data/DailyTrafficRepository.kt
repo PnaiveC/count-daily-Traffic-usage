@@ -2,79 +2,33 @@ package com.example.dailytraffic.data
 
 import android.net.ConnectivityManager
 import android.os.RemoteException
-import com.example.dailytraffic.domain.DailyUsagePoint
 import com.example.dailytraffic.domain.DailyTraffic
+import com.example.dailytraffic.domain.DailyUsagePoint
 import com.example.dailytraffic.domain.ErrorKind
 import com.example.dailytraffic.domain.LoadState
 import com.example.dailytraffic.domain.NetworkFilter
+import com.example.dailytraffic.domain.RangeDayUsage
+import com.example.dailytraffic.domain.RangeTraffic
 import com.example.dailytraffic.domain.SharedUidGroup
 import com.example.dailytraffic.domain.TrafficAggregator
+import com.example.dailytraffic.domain.TrafficBytes
 import com.example.dailytraffic.domain.TrafficRow
+import com.example.dailytraffic.domain.UidUsage
 import com.example.dailytraffic.domain.WeeklyUsage
+import com.example.dailytraffic.domain.trafficBytesFor
 import com.example.dailytraffic.time.DayRange
 import com.example.dailytraffic.time.DayRangeProvider
 
 @Suppress("DEPRECATION")
 class DailyTrafficRepository(
     private val stats: NetworkStatsDataSource,
-    private val packages: PackageResolver,
+    private val packages: UidPackageResolver,
     private val dayRangeProvider: DayRangeProvider
 ) {
-    fun load(range: DayRange): LoadState<DailyTraffic> {
-        if (range.dayStartMillis >= range.endMillis) {
-            return LoadState.Failure(ErrorKind.INVALID_RANGE)
+    fun load(range: DayRange): LoadState<DailyTraffic> =
+        queryState {
+            dailyTraffic(queryDaySnapshot(range))
         }
-
-        return try {
-            val mobile = stats.queryDevice(ConnectivityManager.TYPE_MOBILE, range)
-            val wifi = stats.queryDevice(ConnectivityManager.TYPE_WIFI, range)
-            val mobileUids = stats.queryUid(ConnectivityManager.TYPE_MOBILE, range)
-            val wifiUids = stats.queryUid(ConnectivityManager.TYPE_WIFI, range)
-
-            val merged = TrafficAggregator.merge(mobileUids, wifiUids)
-            val appRows = ArrayList<TrafficRow>()
-            val sharedGroups = ArrayList<SharedUidGroup>()
-            for ((uid, usage) in merged) {
-                val resolved = packages.resolve(uid)
-                if (resolved.isSharedUid) {
-                    sharedGroups += SharedUidGroup(
-                        uid = uid,
-                        packageNames = resolved.packageNames,
-                        mobileBytes = usage.mobile,
-                        wifiBytes = usage.wifi
-                    )
-                } else {
-                    appRows += TrafficRow(
-                        uid = uid,
-                        label = resolved.label,
-                        packageNames = resolved.packageNames,
-                        mobileBytes = usage.mobile,
-                        wifiBytes = usage.wifi,
-                        icon = resolved.icon
-                    )
-                }
-            }
-
-            LoadState.Success(
-                DailyTraffic(
-                    dayStartMillis = range.dayStartMillis,
-                    dayEndMillis = range.endMillis,
-                    deviceMobile = mobile,
-                    deviceWifi = wifi,
-                    appRows = appRows,
-                    sharedGroups = sharedGroups
-                )
-            )
-        } catch (_: SecurityException) {
-            LoadState.PermissionDenied
-        } catch (_: RemoteException) {
-            LoadState.Failure(ErrorKind.REMOTE_SERVICE)
-        } catch (_: IllegalArgumentException) {
-            LoadState.Failure(ErrorKind.INVALID_RANGE)
-        } catch (_: Exception) {
-            LoadState.Failure(ErrorKind.UNKNOWN)
-        }
-    }
 
     fun loadWeekly(
         uid: Int,
@@ -89,10 +43,14 @@ class DailyTrafficRepository(
                 points += DailyUsagePoint(dayStart, null)
                 continue
             }
+
             val bytes = try {
-                queryUidForDay(range, uid, filter)
-            } catch (e: SecurityException) {
+                queryUid(range, uid, filter)
+            } catch (_: SecurityException) {
                 return LoadState.PermissionDenied
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return LoadState.Failure(ErrorKind.UNKNOWN)
             } catch (_: Exception) {
                 null
             }
@@ -108,18 +66,168 @@ class DailyTrafficRepository(
         )
     }
 
-    private fun queryUidForDay(
+    fun loadRange(
+        startDayStartMillis: Long,
+        endDayStartMillis: Long,
+        onProgress: (loadedDays: Int, totalDays: Int) -> Unit
+    ): LoadState<RangeTraffic> {
+        val dayStarts = dayRangeProvider.daysInRange(
+            startDayStartMillis,
+            endDayStartMillis
+        ) ?: return LoadState.Failure(ErrorKind.INVALID_RANGE)
+
+        val days = ArrayList<RangeDayUsage>(dayStarts.size)
+        val uidTotals = LinkedHashMap<Int, UidUsage>()
+        var deviceMobile = TrafficBytes.ZERO
+        var deviceWifi = TrafficBytes.ZERO
+        var completedDays = 0
+
+        for ((index, dayStart) in dayStarts.withIndex()) {
+            val range = dayRangeProvider.rangeFor(dayStart)
+            val snapshot = if (range == null) {
+                null
+            } else {
+                try {
+                    queryDaySnapshot(range)
+                } catch (_: SecurityException) {
+                    return LoadState.PermissionDenied
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return LoadState.Failure(ErrorKind.UNKNOWN)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+
+            if (snapshot == null) {
+                days += RangeDayUsage(dayStart, null, null)
+            } else {
+                completedDays++
+                days += RangeDayUsage(
+                    dayStartMillis = dayStart,
+                    mobileBytes = snapshot.deviceMobile,
+                    wifiBytes = snapshot.deviceWifi
+                )
+                deviceMobile += snapshot.deviceMobile
+                deviceWifi += snapshot.deviceWifi
+                for ((uid, usage) in TrafficAggregator.merge(
+                    snapshot.mobileUids,
+                    snapshot.wifiUids
+                )) {
+                    val current = uidTotals[uid]
+                        ?: UidUsage(TrafficBytes.ZERO, TrafficBytes.ZERO)
+                    uidTotals[uid] = current + usage
+                }
+            }
+            onProgress(index + 1, dayStarts.size)
+        }
+
+        val complete = completedDays == dayStarts.size
+        val content = resolveTraffic(uidTotals)
+        return LoadState.Success(
+            RangeTraffic(
+                startDayStartMillis = dayStarts.first(),
+                endDayStartMillis = dayStarts.last(),
+                deviceMobile = if (complete) deviceMobile else null,
+                deviceWifi = if (complete) deviceWifi else null,
+                days = days,
+                appRows = content.first,
+                sharedGroups = content.second
+            )
+        )
+    }
+
+    private fun queryDaySnapshot(range: DayRange): DaySnapshot =
+        DaySnapshot(
+            range = range,
+            deviceMobile = stats.queryDevice(ConnectivityManager.TYPE_MOBILE, range),
+            deviceWifi = stats.queryDevice(ConnectivityManager.TYPE_WIFI, range),
+            mobileUids = stats.queryUid(ConnectivityManager.TYPE_MOBILE, range),
+            wifiUids = stats.queryUid(ConnectivityManager.TYPE_WIFI, range)
+        )
+
+    private fun queryUid(
         range: DayRange,
         uid: Int,
         filter: NetworkFilter
-    ) = when (filter) {
-        NetworkFilter.ALL -> uidBytes(ConnectivityManager.TYPE_MOBILE, range, uid) +
-            uidBytes(ConnectivityManager.TYPE_WIFI, range, uid)
-
-        NetworkFilter.MOBILE -> uidBytes(ConnectivityManager.TYPE_MOBILE, range, uid)
-        NetworkFilter.WIFI -> uidBytes(ConnectivityManager.TYPE_WIFI, range, uid)
+    ): TrafficBytes {
+        val mobile = if (filter != NetworkFilter.WIFI) {
+            stats.queryUid(ConnectivityManager.TYPE_MOBILE, range)[uid] ?: TrafficBytes.ZERO
+        } else {
+            TrafficBytes.ZERO
+        }
+        val wifi = if (filter != NetworkFilter.MOBILE) {
+            stats.queryUid(ConnectivityManager.TYPE_WIFI, range)[uid] ?: TrafficBytes.ZERO
+        } else {
+            TrafficBytes.ZERO
+        }
+        return trafficBytesFor(mobile, wifi, filter)
     }
 
-    private fun uidBytes(networkType: Int, range: DayRange, uid: Int) =
-        stats.queryUid(networkType, range)[uid] ?: com.example.dailytraffic.domain.TrafficBytes.ZERO
+    private fun dailyTraffic(snapshot: DaySnapshot): DailyTraffic {
+        val content = resolveTraffic(
+            TrafficAggregator.merge(snapshot.mobileUids, snapshot.wifiUids)
+        )
+        return DailyTraffic(
+            dayStartMillis = snapshot.range.dayStartMillis,
+            dayEndMillis = snapshot.range.endMillis,
+            deviceMobile = snapshot.deviceMobile,
+            deviceWifi = snapshot.deviceWifi,
+            appRows = content.first,
+            sharedGroups = content.second
+        )
+    }
+
+    private fun resolveTraffic(
+        merged: Map<Int, UidUsage>
+    ): Pair<List<TrafficRow>, List<SharedUidGroup>> {
+        val appRows = ArrayList<TrafficRow>()
+        val sharedGroups = ArrayList<SharedUidGroup>()
+        for ((uid, usage) in merged) {
+            val resolved = packages.resolve(uid)
+            if (resolved.isSharedUid) {
+                sharedGroups += SharedUidGroup(
+                    uid = uid,
+                    packageNames = resolved.packageNames,
+                    mobileBytes = usage.mobileBytes,
+                    wifiBytes = usage.wifiBytes
+                )
+            } else {
+                appRows += TrafficRow(
+                    uid = uid,
+                    label = resolved.label,
+                    packageNames = resolved.packageNames,
+                    mobileBytes = usage.mobileBytes,
+                    wifiBytes = usage.wifiBytes,
+                    icon = resolved.icon,
+                    openPackage = resolved.openPackage
+                )
+            }
+        }
+        return appRows to sharedGroups
+    }
+
+    private inline fun <T> queryState(block: () -> T): LoadState<T> =
+        try {
+            LoadState.Success(block())
+        } catch (_: SecurityException) {
+            LoadState.PermissionDenied
+        } catch (_: RemoteException) {
+            LoadState.Failure(ErrorKind.REMOTE_SERVICE)
+        } catch (_: IllegalArgumentException) {
+            LoadState.Failure(ErrorKind.INVALID_RANGE)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            LoadState.Failure(ErrorKind.UNKNOWN)
+        } catch (_: Exception) {
+            LoadState.Failure(ErrorKind.UNKNOWN)
+        }
+
+    private data class DaySnapshot(
+        val range: DayRange,
+        val deviceMobile: TrafficBytes,
+        val deviceWifi: TrafficBytes,
+        val mobileUids: Map<Int, TrafficBytes>,
+        val wifiUids: Map<Int, TrafficBytes>
+    )
 }

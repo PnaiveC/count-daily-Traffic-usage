@@ -45,6 +45,26 @@ class DayRangeProvider(
         return DayRange(dayStartMillis = start, endMillis = end)
     }
 
+    fun daysInRange(
+        startDayStartMillis: Long,
+        endDayStartMillis: Long,
+        maxDays: Int = MAX_RANGE_DAYS,
+        nowMillis: Long = nowProvider()
+    ): List<Long>? {
+        val start = startOfDay(startDayStartMillis)
+        val end = startOfDay(endDayStartMillis)
+        if (start > end || end > startOfDay(nowMillis) || maxDays <= 0) return null
+
+        val days = ArrayList<Long>(maxDays)
+        var day = start
+        while (day <= end) {
+            if (days.size == maxDays) return null
+            days += day
+            day = addDays(day, 1)
+        }
+        return days
+    }
+
     fun calendarFor(dayStartMillis: Long): Calendar = calendar(dayStartMillis)
 
     fun millisForDate(year: Int, month: Int, dayOfMonth: Int): Long =
@@ -58,8 +78,19 @@ class DayRangeProvider(
             timeZone = timeZoneProvider()
         }.format(Date(dayStartMillis))
 
+    fun formatRange(startDayStartMillis: Long, endDayStartMillis: Long): String {
+        val format = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).apply {
+            timeZone = timeZoneProvider()
+        }
+        return "${format.format(Date(startDayStartMillis))} → ${format.format(Date(endDayStartMillis))}"
+    }
+
     private fun calendar(millis: Long): Calendar =
         Calendar.getInstance(timeZoneProvider()).apply {
             timeInMillis = millis
         }
+
+    companion object {
+        const val MAX_RANGE_DAYS = 15
+    }
 }

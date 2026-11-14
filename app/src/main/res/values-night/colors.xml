@@ -1,0 +1,6 @@
+<resources>
+    <color name="window_background">#121212</color>
+    <color name="accent">#90CAF9</color>
+    <color name="secondary_text">#B0B0B0</color>
+    <color name="divider">#333333</color>
+</resources>
