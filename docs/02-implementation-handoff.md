@@ -1,27 +1,13 @@
 # 每日流量 MVP 实现与交接说明
 
-版本：1.2（2026-10-17）  
+版本：1.3（2026-10-17）
 读者：后续修复 bug、适配设备或扩展功能的开发者/代码生成代理。
 
 ## 1. 当前状态
 
-- v0.2 已实现：日期切换、权限流程、设备总量、网络筛选、帮助、按 UID/应用明细、
-  共享 UID 的底部“其它”、逐层展开、最近 7 日趋势、刷新和错误状态。
-- 旧版长文档位于 `docs/archive/`，与当前 MVP 冲突时一律以
-  `docs/01-requirements.md` 和本文为准。
-- 可安装测试包：`dist/DailyTraffic-0.2.0-debug.apk`。
-
-本次已完成的本机验证：
-
-- `.\gradlew.bat test`：10 个测试通过。
-- `.\gradlew.bat lintDebug assembleDebug assembleRelease`：通过。
-- API 36.1 模拟器：未授权、授权读取、唯一 UID 直接显示、共享 UID 汇总到“其它”、
-  共享 UID 组与包名展开、七日趋势、网络筛选、帮助弹窗和前一天切换均正常。
-- Debug APK：约 961 KiB；Release APK：约 51 KiB。
-- 合并 Manifest：包含 `PACKAGE_USAGE_STATS`、`QUERY_ALL_PACKAGES`，不含
-  `INTERNET`。
-- Debug APK 已用 Android Debug 证书签名，SHA-256：
-  `2A26A72E002CA19AE7EAB14FB2717A1F0838A4DBF193C34BC0BFB03571FCE24F`。
+- v0.2 已实现：日期切换、权限流程、设备总量、网络筛选、帮助、按 UID/应用明细、共享 UID 的底部“其它”、逐层展开、最近 7 日趋势、刷新和错误状态。
+- 已通过本机 JVM 测试、lint、Debug/Release 构建，并在 API 36.1 模拟器上完成功能流程验证。
+- 旧版长文档位于 `docs/archive/`，与当前 MVP 冲突时一律以 `docs/01-requirements.md` 和本文为准。
 
 尚未完成：真机测试、厂商 ROM 兼容性和 API 23～28 运行验证。
 
@@ -44,21 +30,11 @@
 | 构建 | AGP 8.13.2、Kotlin 2.3.10、Gradle 8.13 |
 | SDK | compile/target 36，min 23，JVM target 17 |
 
-不要为这个小应用引入 AndroidX、Compose、Material、RecyclerView、Coroutines、
-Room、Hilt、Flow 或多模块结构。它们会增加依赖、构建时间和体积，但不解决当前问题。
+不要为这个小应用引入 AndroidX、Compose、Material、RecyclerView、Coroutines、Room、Hilt、Flow 或多模块结构。它们会增加依赖、构建时间和体积，但不解决当前问题。
 
 ## 3. 本机环境
 
-- Android Studio：`C:\Users\Prologue\AppData\Local\Programs\Android Studio`
-- SDK：`C:\Users\Prologue\AppData\Local\Android\Sdk`
-- 已安装 Platform 36、Build Tools 36.1.0、Platform Tools 36.0.2。
-- JDK 17/21/25 已安装；Gradle 使用 JDK 21 已实际验证。
-- 模拟器 AVD：`Medium_Phone_API_36.1`，WHPX 加速可用。
-- 当前没有物理设备连接，`adb devices` 为空。
-- 命令行 `adb`、`gradle` 不在 PATH；使用绝对路径或直接使用项目 Wrapper。
-- 本机网络可访问 Google Maven 和 Maven Central。
-
-项目根目录的 `local.properties` 已指向本机 SDK，且已被 `.gitignore` 忽略。
+本机 SDK 路径见 `local.properties`（已 gitignore）；命令行 `adb`/`gradle` 不在 PATH，使用绝对路径或项目 Wrapper。
 
 ## 4. 实际文件结构
 
@@ -95,87 +71,21 @@ app/src/test/java/com/example/dailytraffic/
 
 已实现的数据模型位于 `domain/TrafficModels.kt`：
 
-```kotlin
-data class TrafficBytes(val rx: Long, val tx: Long) {
-    val total: Long get() = rx + tx
-}
+- `TrafficBytes`：rx、tx，`total = rx + tx`。
+- `TrafficRow`：uid、label、packageNames、mobile/wifi 字节、icon；提供 `bytesFor(filter)` 按筛选取量。
+- `SharedUidGroup`：uid、packageNames、mobile/wifi 字节。
+- `DailyTraffic`：日区间 + 设备总量 + 普通行 + 共享组。
+- `WeeklyUsage` / `DailyUsagePoint`：7 日点，`bytes` 为 null 表示该天不可用。
+- `LoadState`：Loading / Success / PermissionDenied / Failure(ErrorKind)。
+- `ErrorKind`：SECURITY、REMOTE_SERVICE、INVALID_RANGE、UNKNOWN。
 
-enum class NetworkFilter { ALL, MOBILE, WIFI }
-
-data class TrafficRow(
-    val uid: Int,
-    val label: String,
-    val packageNames: List<String>,
-    val mobileBytes: TrafficBytes,
-    val wifiBytes: TrafficBytes,
-    val icon: Drawable?
-) {
-    fun bytesFor(filter: NetworkFilter): TrafficBytes
-}
-
-data class SharedUidGroup(
-    val uid: Int,
-    val packageNames: List<String>,
-    val mobileBytes: TrafficBytes,
-    val wifiBytes: TrafficBytes
-)
-
-data class DailyTraffic(
-    val dayStartMillis: Long,
-    val dayEndMillis: Long,
-    val deviceMobile: TrafficBytes,
-    val deviceWifi: TrafficBytes,
-    val appRows: List<TrafficRow>,
-    val sharedGroups: List<SharedUidGroup>
-)
-
-data class DailyUsagePoint(val dayStartMillis: Long, val bytes: TrafficBytes?)
-data class WeeklyUsage(
-    val uid: Int,
-    val endDayStartMillis: Long,
-    val filter: NetworkFilter,
-    val points: List<DailyUsagePoint>
-)
-
-sealed interface LoadState<out T> {
-    data object Loading : LoadState<Nothing>
-    data class Success<T>(val value: T) : LoadState<T>
-    data object PermissionDenied : LoadState<Nothing>
-    data class Failure(val kind: ErrorKind) : LoadState<Nothing>
-}
-
-enum class ErrorKind {
-    SECURITY,
-    REMOTE_SERVICE,
-    INVALID_RANGE,
-    UNKNOWN
-}
-```
-
-当前实现为控制代码量，直接把已解析的 `Drawable` 放入行模型。图标只在工作线程
-解析，适配器只负责显示。
+当前实现为控制代码量，直接把已解析的 `Drawable` 放入行模型。图标只在工作线程解析，适配器只负责显示。
 
 ## 6. 日期范围和查询
 
 ### 6.1 日期范围
 
-使用设备当前时区：
-
-```kotlin
-val calendar = Calendar.getInstance()
-calendar.timeInMillis = selectedDayMillis
-calendar.set(Calendar.HOUR_OF_DAY, 0)
-calendar.set(Calendar.MINUTE, 0)
-calendar.set(Calendar.SECOND, 0)
-calendar.set(Calendar.MILLISECOND, 0)
-val start = calendar.timeInMillis
-calendar.add(Calendar.DAY_OF_MONTH, 1)
-val nextStart = calendar.timeInMillis
-val end = if (isToday) minOf(now, nextStart) else nextStart
-```
-
-必须用当地日历加一天，不能用固定 24 小时，避免夏令时和时区变化错误。
-禁止未来日期。`start >= end` 时返回 `INVALID_RANGE`。
+使用设备当前时区：用 `Calendar.getInstance()` 取本地日历，将选中日归零到当天 00:00，再 `add(Calendar.DAY_OF_MONTH, 1)` 得到次日零点。必须用当地日历加一天，不能用固定 24 小时，避免夏令时和时区变化错误。禁止未来日期。`start >= end` 时返回 `INVALID_RANGE`。
 
 ### 6.2 设备总量
 
@@ -185,8 +95,7 @@ val end = if (isToday) minOf(now, nextStart) else nextStart
 - `ConnectivityManager.TYPE_WIFI`
 - `subscriberId = null`
 
-两项都成功才展示完整总量。任意一项为 `null`、抛出 `SecurityException`、
-`RemoteException` 或其他运行时异常，都进入失败/未授权状态。
+两项都成功才展示完整总量。任意一项为 `null`、抛出 `SecurityException`、`RemoteException` 或其他运行时异常，都进入失败/未授权状态。
 
 ### 6.3 按 UID 聚合
 
@@ -217,16 +126,15 @@ val end = if (isToday) minOf(now, nextStart) else nextStart
 ### 6.5 最近七日
 
 - 以当前选中日期为结束日，向前生成 7 个本地日区间。
-- 每天调用与主列表相同的 `querySummary`，再取目标 UID 的移动/Wi-Fi 数据；
-  不使用 `queryDetailsForUid`，因为实测系统 UID 可能返回全 0。
+- 每天调用与主列表相同的 `querySummary`，再取目标 UID 的移动/Wi-Fi 数据；不使用 `queryDetailsForUid`，因为实测系统 UID 可能返回全 0。
 - “全部网络”需要移动和 Wi-Fi 都成功；任一项失败，该天记为不可用并显示“—”。
 - `SecurityException` 终止七日加载并回到权限提示。
-- 结果按 `(uid, endDayStart, filter)` 缓存；切换日期或筛选时清空。
+- 缓存键与失效规则见第 8 节。
 - 当前只允许一个应用/共享 UID 组展开七日面板。
 
 ## 7. 权限
 
-使用 `AppOpsManager`：
+Manifest 需声明 `PACKAGE_USAGE_STATS`（用于读取 `NetworkStats`）。运行时使用 `AppOpsManager` 检查授权：
 
 - API 29+：`unsafeCheckOpNoThrow`；
 - API 23～28：`checkOpNoThrow`；
@@ -252,8 +160,7 @@ Intent(
 
 ## 8. 线程与生命周期
 
-- `NetworkStatsDataSource`、`PackageResolver`、主数据加载和七日加载都在
-  `Executors.newSingleThreadExecutor()`。
+- `NetworkStatsDataSource`、`PackageResolver`、主数据加载和七日加载都在 `Executors.newSingleThreadExecutor()`。
 - UI 更新通过 `Handler(Looper.getMainLooper())` 或 `runOnUiThread`。
 - Activity 销毁时 `shutdownNow()`；主数据和七日各有请求序号，旧结果不得覆盖新状态。
 - 七日结果按 `(uid, endDayStart, filter)` 缓存；切换日期或网络筛选时清空。
@@ -273,8 +180,7 @@ Intent(
 - 权限不足时显示说明和“去授权”。
 - 读取失败时显示“读取失败，请稍后重试”，并提供刷新。
 - 列表为空时显示“当天无流量记录”；设备总流量仍可显示。
-- 唯一 UID 行点击后展开最近 7 日；共享 UID 的“其它”先展开 UID 组，再展开组内包名
-  和七日趋势。
+- 唯一 UID 行点击后展开最近 7 日；共享 UID 的“其它”先展开 UID 组，再展开组内包名和七日趋势。
 - 同一时间只展开一个应用或共享 UID 组；展开状态变化时保持当前列表滚动位置。
 
 列表行布局为：
@@ -288,8 +194,7 @@ Intent(
 
 ### Edge-to-edge
 
-`targetSdk 36` 在 Android 15+ 默认 edge-to-edge。占位 Activity 已对 API 30+
-应用系统栏 Insets；实现时保留该逻辑，避免日期栏被状态栏遮挡。
+`targetSdk 36` 在 Android 15+ 默认 edge-to-edge。占位 Activity 已对 API 30+ 应用系统栏 Insets；实现时保留该逻辑，避免日期栏被状态栏遮挡。
 
 ## 10. 格式化
 
@@ -318,15 +223,12 @@ Intent(
 ### 模拟器验证
 
 ```powershell
-$adb = "C:\Users\Prologue\AppData\Local\Android\Sdk\platform-tools\adb.exe"
-$env:ANDROID_HOME = "C:\Users\Prologue\AppData\Local\Android\Sdk"
-& "$env:ANDROID_HOME\emulator\emulator.exe" -avd Medium_Phone_API_36.1
 & $adb install -r .\app\build\outputs\apk\debug\app-debug.apk
 & $adb shell appops set com.example.dailytraffic GET_USAGE_STATS allow
 & $adb shell appops set com.example.dailytraffic GET_USAGE_STATS default
 ```
 
-注意：模拟器的系统流量记录可能与真机不同，只能用于流程和崩溃检查。
+`adb` 路径按本机实际替换。注意：模拟器的系统流量记录可能与真机不同，只能用于流程和崩溃检查。
 
 ## 12. 构建与验收
 
@@ -340,33 +242,19 @@ $env:ANDROID_HOME = "C:\Users\Prologue\AppData\Local\Android\Sdk"
 Release 检查：
 
 - `app/build/outputs/apk/release/app-release-unsigned.apk` 能生成；
-- 合并 Manifest 无 `INTERNET`；
+- 合并 Manifest 包含 `PACKAGE_USAGE_STATS`、`QUERY_ALL_PACKAGES`，不含 `INTERNET`；
 - 依赖树无广告/分析 SDK；
 - 记录实际 APK 大小；
 - 将可安装 Debug APK 复制到 `dist/`；
 - 不声称真机验证通过，除非确实在设备上运行并记录型号、Android 版本和结果。
 
-## 13. 后续修复与真机验证
+覆盖安装约束：当前 APK 使用 Android Debug 证书签名。后续若继续覆盖安装，必须继续使用同一 Debug 证书；否则需先卸载旧版本。
 
-- 真机安装：`adb install -r dist/DailyTraffic-0.2.0-debug.apk`。
-- 首次打开后在系统设置中授予“使用情况访问”；USB 调试时可临时使用：
-  `adb shell appops set com.example.dailytraffic GET_USAGE_STATS allow`。
-- 复现 bug 时记录设备品牌、Android 版本、系统 ROM 版本、所选日期、页面状态，
-  并提供 `adb logcat -d` 中的崩溃栈。
-- 优先检查 `MainActivity` 的权限/日期/筛选/展开状态、`DayRangeProvider` 时区边界、
-  `PackageResolver` 的共享 UID 判断和 `DailyTrafficRepository` 的七日查询。
-- 修改后必须重新运行 10 个 JVM 测试、`lintDebug`、Debug/Release 构建，并更新
-  `dist/` 中的测试 APK。
-- 当前 APK 使用 Android Debug 证书签名。后续若继续覆盖安装，必须继续使用同一
-  Debug 证书；否则需先卸载旧版本。
-
-## 14. 完成标准
+## 13. 完成标准
 
 - 单页可切换日期并显示设备总量、网络筛选和按应用明细；
 - 唯一 UID 直接显示；共享 UID 只出现在底部“其它”，可逐层展开；
 - 应用和共享 UID 可以按需展开最近 7 日；
 - 权限、失败、空数据和真实零流量可区分；
 - 所有查询在 UI 线程外；
-- JVM 测试和 Debug/Release 构建通过；
-- 无 `INTERNET`、无广告、无数据库、无后台服务；
-- 文档与实际实现一致。
+- JVM 测试和 Debug/Release 构建通过。
