@@ -2,7 +2,7 @@ package com.example.dailytraffic
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.app.DatePickerDialog
+import com.example.dailytraffic.ui.DatePanel
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -37,7 +37,7 @@ import com.example.dailytraffic.ui.TrafficListItem
 import com.example.dailytraffic.ui.TrafficListState
 import com.example.dailytraffic.ui.TrendState
 import com.example.dailytraffic.util.TrafficFormatter
-import java.util.Calendar
+import com.example.dailytraffic.time.DayRange
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -54,6 +54,7 @@ class MainActivity : Activity() {
     private val trendCache = HashMap<TrendKey, WeeklyUsage>()
 
     private var selectedDayStart = 0L
+    private var recentMode = false
     private var followToday = true
     private var rangeStartDayStart: Long? = null
     private var rangeEndDayStart: Long? = null
@@ -118,6 +119,7 @@ class MainActivity : Activity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("recentMode", recentMode)
         outState.putString(
             KEY_SELECTION,
             SelectionCodec.encode(
@@ -172,11 +174,11 @@ class MainActivity : Activity() {
     private fun handleListItemClick(item: TrafficListItem) {
         when (item) {
             is TrafficListItem.AppRow -> {
-                if (!isRangeMode && item.row.canShowTrend) toggleTrend(item.row.uid)
+                if (!recentMode && !isRangeMode && item.row.canShowTrend) toggleTrend(item.row.uid)
             }
 
             is TrafficListItem.SharedGroupRow -> {
-                if (isRangeMode) {
+                if (recentMode || isRangeMode) {
                     expandedUid = if (expandedUid == item.group.uid) null else item.group.uid
                     renderList()
                 } else {
@@ -217,7 +219,7 @@ class MainActivity : Activity() {
 
     private fun ensureExpandedTrend() {
         val uid = expandedUid
-        if (isRangeMode || uid == null) {
+        if (recentMode || isRangeMode || uid == null) {
             trendState = TrendState.None
             return
         }
@@ -281,97 +283,17 @@ class MainActivity : Activity() {
     }
 
     private fun showDateModeDialog() {
-        val labels = arrayOf(
-            getString(R.string.date_mode_day),
-            getString(R.string.date_mode_range, DayRangeProvider.MAX_RANGE_DAYS)
-        )
-        AlertDialog.Builder(this)
-            .setTitle(R.string.date_mode_title)
-            .setItems(labels) { _, which ->
-                if (which == 0) {
-                    showSingleDatePicker()
-                } else {
-                    showRangeStartPicker()
-                }
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
-    }
-
-    private fun showSingleDatePicker() {
-        val calendar = dayRangeProvider.calendarFor(selectedDayStart)
-        val dialog = DatePickerDialog(
-            this,
-            { _, year, month, dayOfMonth ->
-                selectedDayStart = dayRangeProvider.startOfDay(
-                    dayRangeProvider.millisForDate(year, month, dayOfMonth)
-                )
-                followToday = dayRangeProvider.isToday(selectedDayStart)
-                rangeStartDayStart = null
-                rangeEndDayStart = null
-                updateDateUi()
-                loadCurrent(preserveExpansion = false)
-            },
-            calendar.get(Calendar.YEAR),
-            calendar.get(Calendar.MONTH),
-            calendar.get(Calendar.DAY_OF_MONTH)
-        )
-        dialog.datePicker.maxDate = dayRangeProvider.now()
-        dialog.show()
-    }
-
-    private fun showRangeStartPicker() {
-        val initial = rangeStartDayStart ?: selectedDayStart
-        val calendar = dayRangeProvider.calendarFor(initial)
-        DatePickerDialog(
-            this,
-            { _, year, month, dayOfMonth ->
-                val start = dayRangeProvider.startOfDay(
-                    dayRangeProvider.millisForDate(year, month, dayOfMonth)
-                )
-                showRangeEndPicker(start)
-            },
-            calendar.get(Calendar.YEAR),
-            calendar.get(Calendar.MONTH),
-            calendar.get(Calendar.DAY_OF_MONTH)
-        ).apply {
-            setTitle(R.string.range_start_title)
-            datePicker.maxDate = dayRangeProvider.now()
-        }.show()
-    }
-
-    private fun showRangeEndPicker(start: Long) {
-        val initial = rangeEndDayStart?.coerceAtLeast(start) ?: start
-        val calendar = dayRangeProvider.calendarFor(initial)
-        DatePickerDialog(
-            this,
-            { _, year, month, dayOfMonth ->
-                val end = dayRangeProvider.startOfDay(
-                    dayRangeProvider.millisForDate(year, month, dayOfMonth)
-                )
-                val days = dayRangeProvider.daysInRange(start, end)
-                if (days == null) {
-                    Toast.makeText(
-                        this,
-                        getString(R.string.range_invalid, DayRangeProvider.MAX_RANGE_DAYS),
-                        Toast.LENGTH_LONG
-                    ).show()
-                } else {
-                    rangeStartDayStart = start
-                    rangeEndDayStart = end
-                    followToday = false
-                    updateDateUi()
-                    loadCurrent(preserveExpansion = false)
-                }
-            },
-            calendar.get(Calendar.YEAR),
-            calendar.get(Calendar.MONTH),
-            calendar.get(Calendar.DAY_OF_MONTH)
-        ).apply {
-            setTitle(R.string.range_end_title)
-            datePicker.minDate = start
-            datePicker.maxDate = dayRangeProvider.now()
-        }.show()
+        DatePanel(this, dayRangeProvider).show(
+            selectedDayStart, rangeStartDayStart, rangeEndDayStart
+        ) { start, end, recent ->
+            recentMode = recent
+            selectedDayStart = end ?: start
+            followToday = end == null && dayRangeProvider.isToday(start)
+            rangeStartDayStart = if (end == null) null else start
+            rangeEndDayStart = end
+            updateDateUi()
+            loadCurrent(preserveExpansion = false)
+        }
     }
 
     private fun showNetworkFilterDialog() {
@@ -405,13 +327,19 @@ class MainActivity : Activity() {
     }
 
     private fun updateDateUi() {
+        if (recentMode) {
+            binding.date.setText(R.string.recent)
+            binding.previousDay.visibility = View.GONE
+            binding.nextDay.visibility = View.GONE
+            return
+        }
         if (rangeStartDayStart != null && rangeEndDayStart != null) {
             binding.date.text = dayRangeProvider.formatRange(
                 rangeStartDayStart!!,
                 rangeEndDayStart!!
             )
-            binding.previousDay.visibility = View.INVISIBLE
-            binding.nextDay.visibility = View.INVISIBLE
+            binding.previousDay.visibility = View.GONE
+            binding.nextDay.visibility = View.GONE
             return
         }
 
@@ -444,9 +372,12 @@ class MainActivity : Activity() {
     }
 
     private fun updateTotal() {
-        val total = currentTraffic?.deviceBytes(networkFilter)?.total
-            ?: currentRange?.deviceBytes(networkFilter)?.total
-        binding.total.text = total?.let(TrafficFormatter::format)
+        val bytes = currentTraffic?.deviceBytes(networkFilter) ?: currentRange?.deviceBytes(networkFilter)
+        binding.directions.text = bytes?.let {
+            getString(R.string.directions, TrafficFormatter.format(it.rx), TrafficFormatter.format(it.tx))
+        }
+        binding.directions.visibility = if (bytes == null) View.GONE else View.VISIBLE
+        binding.total.text = bytes?.total?.let(TrafficFormatter::format)
             ?: getString(R.string.value_placeholder)
     }
 
@@ -499,7 +430,7 @@ class MainActivity : Activity() {
             return
         }
 
-        val range = dayRangeProvider.rangeFor(selectedDayStart)
+        val range = if (recentMode) dayRangeProvider.recentWindow() else dayRangeProvider.rangeFor(selectedDayStart)
         if (range == null) {
             invalidateLoad()
             showFailure(ErrorKind.INVALID_RANGE)
@@ -529,6 +460,11 @@ class MainActivity : Activity() {
         finishLoading()
         currentRange = null
         currentTraffic = traffic
+        if (recentMode) {
+            binding.windowLabel.text = getString(R.string.recent_label,
+                dayRangeProvider.formatWindow(DayRange(traffic.dayStartMillis, traffic.dayEndMillis)))
+            binding.windowLabel.visibility = View.VISIBLE
+        }
         binding.permissionAction.visibility = View.GONE
         updateFilterUi()
         ensureExpandedTrend()
@@ -556,6 +492,7 @@ class MainActivity : Activity() {
                 otherExpanded = otherExpanded,
                 expandedUid = expandedUid,
                 trend = trendState,
+                showTrends = !recentMode && !isRangeMode,
                 range = currentRange
             )
         )
@@ -586,7 +523,8 @@ class MainActivity : Activity() {
     private fun showLoading() {
         binding.refresh.isEnabled = false
         binding.refresh.alpha = 0.35f
-        binding.total.text = getString(R.string.value_placeholder)
+        binding.windowLabel.visibility = View.GONE
+        updateFilterUi()
         binding.appList.visibility = View.GONE
         adapter.clear()
         binding.permissionAction.visibility = View.GONE
@@ -600,7 +538,8 @@ class MainActivity : Activity() {
         currentTraffic = null
         currentRange = null
         resetExpansion(true)
-        binding.total.text = getString(R.string.value_placeholder)
+        binding.windowLabel.visibility = View.GONE
+        updateFilterUi()
         binding.appList.visibility = View.GONE
         adapter.clear()
         binding.progress.visibility = View.GONE
@@ -618,7 +557,8 @@ class MainActivity : Activity() {
         currentTraffic = null
         currentRange = null
         resetExpansion(true)
-        binding.total.text = getString(R.string.value_placeholder)
+        binding.windowLabel.visibility = View.GONE
+        updateFilterUi()
         binding.appList.visibility = View.GONE
         adapter.clear()
         binding.progress.visibility = View.GONE
@@ -683,6 +623,7 @@ class MainActivity : Activity() {
 
     private fun restoreState(saved: Bundle?) {
         val today = dayRangeProvider.startOfDay(dayRangeProvider.now())
+        recentMode = saved?.getBoolean("recentMode") == true
         val selection = SelectionCodec.decode(saved?.getString(KEY_SELECTION))
         selectedDayStart = selection?.selectedDayStartMillis ?: today
         followToday = selection?.followToday ?: true

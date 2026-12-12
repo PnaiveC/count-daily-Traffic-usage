@@ -100,19 +100,21 @@ class TrafficListAdapter(
                     row.icon ?: context.getDrawable(android.R.drawable.sym_def_app_icon)
                 )
                 binding.label.text = row.label
-                binding.bytes.text = TrafficFormatter.format(
-                    row.bytesFor(current.filter).total
-                )
+                val bytes = row.bytesFor(current.filter)
+                binding.bytes.text = TrafficFormatter.format(bytes.total)
+                binding.subtitle.visibility = View.VISIBLE
+                binding.subtitle.text = context.getString(R.string.directions,
+                    TrafficFormatter.format(bytes.rx), TrafficFormatter.format(bytes.tx))
                 binding.icon.setOnClickListener {
                     row.openPackage?.let(onOpenPackage) ?: onBlockedIconClick()
                 }
                 if (row.canShowTrend) {
                     val expanded = current.expandedUid == row.uid
-                    if (current.range == null) {
+                    if (current.showTrends) {
                         binding.expandIndicator.visibility = View.VISIBLE
                         binding.expandIndicator.text = expandSymbol(expanded)
                     }
-                    if (expanded && current.range == null) {
+                    if (expanded && current.showTrends) {
                         showTrendPanel(binding, current, row.uid)
                     }
                 }
@@ -145,11 +147,15 @@ class TrafficListAdapter(
                     group.bytesFor(current.filter).total
                 )
                 val expanded = current.expandedUid == group.uid
-                if (packageCount > 1 || current.range == null) {
+                if (packageCount > 1 || current.showTrends) {
                     binding.expandIndicator.visibility = View.VISIBLE
                     binding.expandIndicator.text = expandSymbol(expanded)
                 }
                 if (expanded) {
+                    val bytes = group.bytesFor(current.filter)
+                    binding.details.addView(textView(context, context.getString(R.string.directions,
+                        TrafficFormatter.format(bytes.rx), TrafficFormatter.format(bytes.tx)),
+                        13f, R.color.secondary_text))
                     showExpandedDetails(binding, current, group.uid, group.packageNames)
                 }
             }
@@ -178,7 +184,7 @@ class TrafficListAdapter(
         if (!sharedPackageNames.isNullOrEmpty()) {
             showPackageLinks(binding.details, binding.root.context, sharedPackageNames)
         }
-        if (state.range == null) {
+        if (state.showTrends) {
             showTrendPanel(binding, state, uid)
         } else {
             binding.details.visibility = View.VISIBLE

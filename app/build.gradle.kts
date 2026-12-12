@@ -1,8 +1,13 @@
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+}
+
+val signingProperties = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 
 android {
@@ -13,8 +18,8 @@ android {
         applicationId = "com.example.dailytraffic"
         minSdk = 23
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
     }
 
     buildFeatures {
@@ -27,8 +32,18 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    signingConfigs {
+        create("dailyTraffic") {
+            storeFile = file(System.getProperty("user.home") + "/Documents/Sign Cipher/DailyTraffic")
+            keyAlias = "key0"
+            storePassword = signingProperties.getProperty("dailyTraffic.storePassword").orEmpty()
+            keyPassword = signingProperties.getProperty("dailyTraffic.keyPassword") ?: storePassword
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("dailyTraffic")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -37,6 +52,17 @@ android {
             )
         }
     }
+}
+
+val checkReleasePassword by tasks.registering {
+    doLast {
+        check(!signingProperties.getProperty("dailyTraffic.storePassword").isNullOrEmpty()) {
+            "Set dailyTraffic.storePassword in local.properties"
+        }
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn(checkReleasePassword)
 }
 
 kotlin {

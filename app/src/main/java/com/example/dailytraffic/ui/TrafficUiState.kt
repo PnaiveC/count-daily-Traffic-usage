@@ -21,6 +21,7 @@ data class TrafficListState(
     val otherExpanded: Boolean,
     val expandedUid: Int?,
     val trend: TrendState,
+    val showTrends: Boolean,
     val range: RangeTraffic? = null
 )
 

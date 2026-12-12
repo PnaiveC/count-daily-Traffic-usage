@@ -17,6 +17,20 @@ class DayRangeProvider(
 ) {
     fun now(): Long = nowProvider()
 
+    fun recentWindow(): DayRange {
+        val end = now()
+        return DayRange(end - 3 * 60 * 60 * 1000L, end)
+    }
+
+    fun formatWindow(window: DayRange): String {
+        val sameDay = startOfDay(window.dayStartMillis) == startOfDay(window.endMillis)
+        val format = SimpleDateFormat(if (sameDay) "HH:mm" else "MM-dd HH:mm", Locale.getDefault())
+        format.timeZone = timeZoneProvider()
+        return "${format.format(Date(window.dayStartMillis))} – ${format.format(Date(window.endMillis))}"
+    }
+
+    fun latestEnd(start: Long): Long = minOf(addDays(start, MAX_RANGE_DAYS - 1), startOfDay(now()))
+
     fun startOfDay(millis: Long): Long = calendar(millis).apply {
         set(Calendar.HOUR_OF_DAY, 0)
         set(Calendar.MINUTE, 0)
