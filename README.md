@@ -2,7 +2,10 @@
 
 本地、离线、单页的 Android 每日流量明细工具。
 
-当前状态：v0.4 已在本地构建，待真机验收。功能：
+当前状态：v0.5 已通过用户真机试用。功能：
+
+- 单日可查看全部可见 UID 的时段合计，展开应用、共享 UID 或网络共享可查看其完整时段。不同网络分列，不推算缺失时段；
+- 范围内点开应用或 UID 组可查看逐日用量，失败日显示「—」；
 
 - 快捷查询今天、昨天、近 7 天、近 15 天，也可选择单日或编辑起止日期；
 - 最近 3 小时按刷新时刻向前滚动，可跨天，系统汇总为估算值；
@@ -22,7 +25,7 @@
 
 技术文档：
 
-- [v0.4 规划与验收](docs/04-v0.4-implementation.md) · [v0.3 交接](docs/03-v0.3-implementation.md)
+- [v0.4–v0.5 规划与验收](docs/04-v0.4-implementation.md) · [v0.3 交接](docs/03-v0.3-implementation.md)
 - [v0.3 迭代说明](docs/03-v0.3-implementation.md)
 
 构建命令：
@@ -44,7 +47,5 @@
 2. 实测应用产生的数据以缓存形式存在，不会建立本地数据库。
 
 v0.3 Debug APK 约 967 KiB，Release APK 约 62 KiB。
-
-Release 使用用户目录下的 `Documents/Sign Cipher/DailyTraffic`（别名 `key0`）。在 Git 忽略的根目录 `local.properties` 设置 `dailyTraffic.storePassword`，私钥密码不同时另设 `dailyTraffic.keyPassword`。Debug 仍使用调试签名。
 
 旧版长文档已移动到 `docs/archive/`，仅作历史参考，不再作为实现依据。

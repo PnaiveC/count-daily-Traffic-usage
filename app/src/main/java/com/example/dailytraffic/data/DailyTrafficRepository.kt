@@ -30,6 +30,23 @@ class DailyTrafficRepository(
             dailyTraffic(queryDaySnapshot(range))
         }
 
+    fun history(range: DayRange, uid: Int?, filter: NetworkFilter): List<HistorySection> =
+        listOf(NetworkFilter.MOBILE, NetworkFilter.WIFI)
+            .filter { filter == NetworkFilter.ALL || filter == it }
+            .map { network ->
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                val type = if (network == NetworkFilter.MOBILE) ConnectivityManager.TYPE_MOBILE
+                    else ConnectivityManager.TYPE_WIFI
+                val periods = try {
+                    mergePeriods(stats.history(type, range, uid), range)
+                } catch (e: InterruptedException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                HistorySection(network, periods)
+            }
+
     fun loadWeekly(
         uid: Int,
         endDayStartMillis: Long,
@@ -103,17 +120,16 @@ class DailyTrafficRepository(
                 days += RangeDayUsage(dayStart, null, null)
             } else {
                 completedDays++
+                val byUid = TrafficAggregator.merge(snapshot.mobileUids, snapshot.wifiUids)
                 days += RangeDayUsage(
                     dayStartMillis = dayStart,
                     mobileBytes = snapshot.deviceMobile,
-                    wifiBytes = snapshot.deviceWifi
+                    wifiBytes = snapshot.deviceWifi,
+                    byUid = byUid
                 )
                 deviceMobile += snapshot.deviceMobile
                 deviceWifi += snapshot.deviceWifi
-                for ((uid, usage) in TrafficAggregator.merge(
-                    snapshot.mobileUids,
-                    snapshot.wifiUids
-                )) {
+                for ((uid, usage) in byUid) {
                     val current = uidTotals[uid]
                         ?: UidUsage(TrafficBytes.ZERO, TrafficBytes.ZERO)
                     uidTotals[uid] = current + usage
