@@ -68,6 +68,7 @@ class MainActivity : Activity() {
     private var trendRequestId = 0
     private var isLoading = false
     private var destroyed = false
+    private var historyDialog: AlertDialog? = null
     private var loadTask: Future<*>? = null
     private var trendTask: Future<*>? = null
 
@@ -89,6 +90,7 @@ class MainActivity : Activity() {
         adapter = TrafficListAdapter(
             onOpenPackage = ::openApplicationDetails,
             onBlockedIconClick = ::showBlockedIconMessage,
+            onHistory = ::showHistory,
             onItemClick = ::handleListItemClick
         )
         executor = Executors.newSingleThreadExecutor()
@@ -162,6 +164,7 @@ class MainActivity : Activity() {
             updateDateUi()
             loadCurrent(preserveExpansion = false)
         }
+        binding.history.setOnClickListener { showHistory(null, getString(R.string.history_all)) }
         binding.date.setOnClickListener { showDateModeDialog() }
         binding.refresh.setOnClickListener {
             if (!isLoading) loadCurrent(preserveExpansion = false)
@@ -174,7 +177,10 @@ class MainActivity : Activity() {
     private fun handleListItemClick(item: TrafficListItem) {
         when (item) {
             is TrafficListItem.AppRow -> {
-                if (!recentMode && !isRangeMode && item.row.canShowTrend) toggleTrend(item.row.uid)
+                if (isRangeMode) {
+                    expandedUid = if (expandedUid == item.row.uid) null else item.row.uid
+                    renderList()
+                } else if (!recentMode && item.row.canShowTrend) toggleTrend(item.row.uid)
             }
 
             is TrafficListItem.SharedGroupRow -> {
@@ -318,6 +324,44 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun showHistory(uid: Int?, name: String) {
+        val day = currentTraffic ?: return
+        val range = DayRange(day.dayStartMillis, day.dayEndMillis)
+        val filter = networkFilter
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(getString(R.string.history_title, name, dayRangeProvider.formatDay(day.dayStartMillis)))
+            .setMessage(R.string.loading)
+            .setPositiveButton(R.string.ok, null)
+            .show()
+        historyDialog = dialog
+        val job = executor.submit {
+            val sections = repository.history(range, uid, filter)
+            val message = buildString {
+                append(getString(R.string.history_scope))
+                for ((network, periods) in sections) {
+                    append("\n\n")
+                    append(getString(if (network == NetworkFilter.MOBILE) R.string.filter_mobile else R.string.filter_wifi))
+                    append('\n')
+                    when {
+                        periods == null -> append(getString(R.string.history_failed))
+                        periods.isEmpty() -> append(getString(R.string.history_missing))
+                        else -> for (period in periods) {
+                            append(dayRangeProvider.formatWindow(DayRange(period.start, period.end)))
+                            append("    ").append(TrafficFormatter.format(period.bytes.total)).append('\n')
+                        }
+                    }
+                }
+            }
+            mainHandler.post {
+                if (!destroyed && historyDialog === dialog && dialog.isShowing) dialog.setMessage(message)
+            }
+        }
+        dialog.setOnDismissListener {
+            job.cancel(true)
+            if (historyDialog === dialog) historyDialog = null
+        }
+    }
+
     private fun showHelpDialog() {
         AlertDialog.Builder(this)
             .setTitle(R.string.help_title)
@@ -372,6 +416,7 @@ class MainActivity : Activity() {
     }
 
     private fun updateTotal() {
+        binding.history.visibility = if (!recentMode && currentTraffic != null) View.VISIBLE else View.GONE
         val bytes = currentTraffic?.deviceBytes(networkFilter) ?: currentRange?.deviceBytes(networkFilter)
         binding.directions.text = bytes?.let {
             getString(R.string.directions, TrafficFormatter.format(it.rx), TrafficFormatter.format(it.tx))
@@ -382,6 +427,7 @@ class MainActivity : Activity() {
     }
 
     private fun loadCurrent(preserveExpansion: Boolean) {
+        historyDialog?.dismiss()
         if (destroyed) return
         if (!accessChecker.hasUsageAccess()) {
             invalidateLoad()
@@ -579,6 +625,7 @@ class MainActivity : Activity() {
     }
 
     private fun invalidateLoad() {
+        historyDialog?.dismiss()
         requestId++
         loadTask?.cancel(true)
         loadTask = null

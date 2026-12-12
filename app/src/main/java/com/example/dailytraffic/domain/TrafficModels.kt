@@ -44,7 +44,7 @@ data class TrafficRow(
     fun bytesFor(filter: NetworkFilter): TrafficBytes =
         trafficBytesFor(mobileBytes, wifiBytes, filter)
 
-    val canShowTrend: Boolean get() = uid >= 0
+    val canShowTrend: Boolean get() = uid >= 0 || uid == android.app.usage.NetworkStats.Bucket.UID_TETHERING
 }
 
 data class SharedUidGroup(
@@ -100,8 +100,12 @@ data class WeeklyUsage(
 data class RangeDayUsage(
     val dayStartMillis: Long,
     val mobileBytes: TrafficBytes?,
-    val wifiBytes: TrafficBytes?
+    val wifiBytes: TrafficBytes?,
+    val byUid: Map<Int, UidUsage> = emptyMap()
 ) {
+    fun uidBytes(uid: Int, filter: NetworkFilter): TrafficBytes? =
+        if (bytesFor(filter) == null) null else byUid[uid]?.bytesFor(filter) ?: TrafficBytes.ZERO
+
     fun bytesFor(filter: NetworkFilter): TrafficBytes? =
         if (mobileBytes == null || wifiBytes == null) {
             null

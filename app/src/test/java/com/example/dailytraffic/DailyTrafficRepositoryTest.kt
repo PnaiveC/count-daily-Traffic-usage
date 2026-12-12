@@ -1,6 +1,9 @@
 package com.example.dailytraffic
 
 import android.net.ConnectivityManager
+import com.example.dailytraffic.data.Period
+import com.example.dailytraffic.data.mergePeriods
+import com.example.dailytraffic.domain.NetworkFilter
 import com.example.dailytraffic.data.DailyTrafficRepository
 import com.example.dailytraffic.data.NetworkStatsDataSource
 import com.example.dailytraffic.data.ResolvedUid
@@ -50,6 +53,10 @@ class DailyTrafficRepositoryTest {
 
         assertEquals(listOf(Pair(1, 2), Pair(2, 2)), progress)
         assertFalse(result.value.complete)
+        assertNull(result.value.days.first().uidBytes(100, NetworkFilter.ALL))
+        assertEquals(TrafficBytes(7, 0), result.value.days.last().uidBytes(100, NetworkFilter.ALL))
+        assertEquals(TrafficBytes.ZERO, result.value.days.last().uidBytes(100, NetworkFilter.WIFI))
+        assertEquals(TrafficBytes.ZERO, result.value.days.last().uidBytes(200, NetworkFilter.ALL))
         assertNull(result.value.days[0].mobileBytes)
         assertNull(result.value.days[0].bytesFor(com.example.dailytraffic.domain.NetworkFilter.ALL))
         assertEquals(TrafficBytes(30, 0), result.value.days[1].mobileBytes)
@@ -79,6 +86,21 @@ class DailyTrafficRepositoryTest {
         assertEquals(15L, result.value.appRows.single().mobileBytes.total)
     }
 
+    @Test fun historyKeepsDifferentBoundariesAndRejectsPartialBuckets() {
+        val a = Period(10, 20, TrafficBytes(1, 2))
+        val b = a.copy(end = 25)
+        assertEquals(listOf(a.copy(bytes = TrafficBytes(2, 4)), b),
+            mergePeriods(listOf(b, a, a, a.copy(start = 9), b.copy(end = 26), a.copy(end = 10)),
+                DayRange(10, 25)))
+    }
+
+    @Test fun missingWifiDoesNotDiscardMobileHistory() {
+        val result = repository(FakeStats(emptyMap(), emptyMap()))
+            .history(DayRange(day13, day14), -5, NetworkFilter.ALL)
+        assertEquals(TrafficBytes(1, 2), result.first().periods?.single()?.bytes)
+        assertNull(result.last().periods)
+    }
+
     private fun repository(stats: FakeStats) = DailyTrafficRepository(
         stats,
         object : UidPackageResolver {
@@ -98,6 +120,11 @@ class DailyTrafficRepositoryTest {
         private val uidBytes: Map<Long, TrafficBytes>,
         private val failures: Set<Long> = emptySet()
     ) : NetworkStatsDataSource {
+        override fun history(networkType: Int, range: DayRange, uid: Int?): List<Period> {
+            if (networkType == ConnectivityManager.TYPE_WIFI) error("Unavailable")
+            return listOf(Period(range.dayStartMillis, range.endMillis, TrafficBytes(1, 2)))
+        }
+
         override fun queryDevice(networkType: Int, range: DayRange): TrafficBytes {
             check(range.dayStartMillis !in failures) { "query failed" }
             val values = device.getValue(range.dayStartMillis)

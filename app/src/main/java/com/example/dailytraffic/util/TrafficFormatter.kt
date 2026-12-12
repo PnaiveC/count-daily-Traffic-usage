@@ -11,6 +11,7 @@ object TrafficFormatter {
         DecimalFormatSymbols(Locale.US)
     )
 
+    @Synchronized
     fun format(bytes: Long): String {
         if (bytes <= 0L) return "0 B"
         var value = bytes.toDouble()

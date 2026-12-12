@@ -24,6 +24,7 @@ import java.util.Locale
 class TrafficListAdapter(
     private val onOpenPackage: (String) -> Unit,
     private val onBlockedIconClick: () -> Unit,
+    private val onHistory: (Int, String) -> Unit,
     private val onItemClick: (TrafficListItem) -> Unit
 ) : BaseAdapter() {
     private var state: TrafficListState? = null
@@ -108,15 +109,11 @@ class TrafficListAdapter(
                 binding.icon.setOnClickListener {
                     row.openPackage?.let(onOpenPackage) ?: onBlockedIconClick()
                 }
-                if (row.canShowTrend) {
+                if (current.range != null || (current.showTrends && row.canShowTrend)) {
                     val expanded = current.expandedUid == row.uid
-                    if (current.showTrends) {
-                        binding.expandIndicator.visibility = View.VISIBLE
-                        binding.expandIndicator.text = expandSymbol(expanded)
-                    }
-                    if (expanded && current.showTrends) {
-                        showTrendPanel(binding, current, row.uid)
-                    }
+                    binding.expandIndicator.visibility = View.VISIBLE
+                    binding.expandIndicator.text = expandSymbol(expanded)
+                    if (expanded) showExpandedDetails(binding, current, row.uid, null)
                 }
             }
 
@@ -184,10 +181,19 @@ class TrafficListAdapter(
         if (!sharedPackageNames.isNullOrEmpty()) {
             showPackageLinks(binding.details, binding.root.context, sharedPackageNames)
         }
-        if (state.showTrends) {
+        binding.details.visibility = View.VISIBLE
+        val context = binding.root.context
+        if (state.range != null) {
+            addUsageRows(binding.details, context, state.range.days.map {
+                it.dayStartMillis to it.uidBytes(uid, state.filter)?.total
+            })
+        } else if (state.showTrends) {
+            val name = binding.label.text.toString()
+            binding.details.addView(android.widget.Button(context).apply {
+                setText(R.string.history_app)
+                setOnClickListener { onHistory(uid, name) }
+            })
             showTrendPanel(binding, state, uid)
-        } else {
-            binding.details.visibility = View.VISIBLE
         }
     }
 
